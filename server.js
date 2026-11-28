@@ -1,5 +1,6 @@
 require('dotenv').config();
 const fs = require('fs');
+const crypto = require('crypto');
 const express = require('express');
 const http = require('http');
 const { Server } = require('socket.io');
@@ -11,6 +12,7 @@ const MONGO_URI = process.env.MONGODB_URI;
 let dbPlayers;
 
 const app = express();
+app.use(express.json());
 const server = http.createServer(app);
 const io = new Server(server, {
   cors: { origin: '*' }
@@ -31,6 +33,54 @@ app.use(express.static(path.join(__dirname, 'public')));
 app.get('/api/store-weapons', (req, res) => {
   const list = Object.values(STORE_ITEMS).filter(it => it && it.type !== 'skin' && !it.legacy);
   res.json(list);
+});
+
+app.post('/api/auth/token', async (req, res) => {
+  if (!dbPlayers) return res.status(503).json({ ok: false, message: 'Database unavailable' });
+  const { username, sessionToken } = req.body || {};
+  if (!username || !sessionToken || typeof sessionToken !== 'string' || sessionToken.length < 16) {
+    return res.status(400).json({ ok: false, message: 'Invalid credentials' });
+  }
+  try {
+    const account = await dbPlayers.findOne({
+      username: { $regex: new RegExp('^' + String(username).trim().replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '$', 'i') },
+      sessionToken: String(sessionToken).trim()
+    });
+    if (!account) return res.status(401).json({ ok: false, message: 'Invalid or expired session token' });
+    const walletData = parseWalletDoc(account);
+    return res.json({
+      ok: true,
+      username: account.username,
+      sessionToken: account.sessionToken,
+      playerId: account._id,
+      isRegistered: true,
+      displayName: account.username,
+      coins: walletData.coins,
+      inventory: walletData.inventory,
+      loadout: walletData.loadout,
+      equippedSkin: walletData.equippedSkin,
+      gender: account.gender || null,
+      genderLocked: !!account.genderLocked
+    });
+  } catch (err) {
+    return res.status(500).json({ ok: false, message: 'Authentication error' });
+  }
+});
+
+app.post('/api/auth/logout', async (req, res) => {
+  if (!dbPlayers) return res.json({ ok: true });
+  const { username, sessionToken } = req.body || {};
+  try {
+    if (sessionToken) {
+      await dbPlayers.updateOne({ sessionToken: String(sessionToken).trim() }, { $unset: { sessionToken: "" } });
+    } else if (username) {
+      await dbPlayers.updateOne(
+        { username: { $regex: new RegExp('^' + String(username).trim().replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '$', 'i') } },
+        { $unset: { sessionToken: "" } }
+      );
+    }
+  } catch (e) {}
+  return res.json({ ok: true });
 });
 
 const WORLD_WIDTH = 9000;
@@ -1804,40 +1854,123 @@ function getLateJoinerRole(roomName) {
   return 'prop';
 }
 
-io.on('connection', (socket) => {
-  emitWallet(socket, getWallet(socket.id));
+function authenticateSocketWithAccount(socket, account, sessionToken) {
+  const walletData = parseWalletDoc(account);
+  wallets[socket.id] = walletData;
+  wallets[socket.id].playerId = account._id;
+  wallets[socket.id].username = account.username;
+  wallets[socket.id].isRegistered = true;
+  wallets[socket.id].displayName = account.username;
+  if (account.gender) wallets[socket.id].gender = account.gender;
+  if (account.genderLocked !== undefined) wallets[socket.id].genderLocked = !!account.genderLocked;
+
+  socket.authenticated = true;
+  socket.authUsername = account.username;
+  socket.authPlayerId = account._id;
+
+  if (players[socket.id]) {
+    players[socket.id].playerId = account._id;
+    players[socket.id].username = account.username;
+    players[socket.id].isRegistered = true;
+    players[socket.id].displayName = account.username;
+    if (account.gender) players[socket.id].gender = account.gender;
+    if (account.genderLocked !== undefined) players[socket.id].genderLocked = !!account.genderLocked;
+    applyWalletToPlayer(players[socket.id], socket.id);
+    emitWallet(socket, players[socket.id]);
+    if (players[socket.id].roomName) {
+      io.to(players[socket.id].roomName).emit('stateUpdate', buildStateUpdatePayload(players[socket.id].roomName));
+      broadcastLeaderboard(players[socket.id].roomName);
+    }
+  } else {
+    emitWallet(socket, wallets[socket.id]);
+  }
+
+  socket.emit('tokenLoginResult', {
+    ok: true,
+    playerId: account._id,
+    username: account.username,
+    sessionToken: account.sessionToken || sessionToken,
+    isRegistered: true,
+    displayName: account.username,
+    gender: account.gender || null,
+    genderLocked: !!account.genderLocked,
+    coins: walletData.coins,
+    inventory: walletData.inventory,
+    loadout: walletData.loadout,
+    equippedSkin: walletData.equippedSkin
+  });
+}
+
+io.on('connection', async (socket) => {
+  const hsAuth = socket.handshake && socket.handshake.auth;
+  const hsUsername = hsAuth && typeof hsAuth.username === 'string' ? hsAuth.username.trim() : '';
+  const hsToken = hsAuth && typeof hsAuth.sessionToken === 'string' ? hsAuth.sessionToken.trim() : '';
+
+  let authenticated = false;
+  if (hsUsername && hsToken && hsToken.length >= 16 && dbPlayers) {
+    try {
+      const account = await dbPlayers.findOne({
+        username: { $regex: new RegExp('^' + hsUsername.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '$', 'i') },
+        sessionToken: hsToken
+      });
+      if (account) {
+        authenticateSocketWithAccount(socket, account, hsToken);
+        authenticated = true;
+      } else {
+        socket.emit('tokenLoginResult', { ok: false, valid: false, message: 'Session expired or invalid.' });
+      }
+    } catch (err) {
+      console.error('Handshake auth lookup error:', err);
+    }
+  }
+
+  if (!authenticated) {
+    const guestWallet = defaultWallet();
+    wallets[socket.id] = guestWallet;
+    emitWallet(socket, guestWallet);
+  }
 
   socket.on('requestWallet', async (playerId) => {
-    if (!playerId) return;
+    const effectivePlayerId = (socket.authenticated && socket.authPlayerId) ? socket.authPlayerId : playerId;
+    if (!effectivePlayerId) return;
     try {
       let walletData;
+      const isAuth = !!(socket.authenticated && socket.authPlayerId === effectivePlayerId);
       if (dbPlayers) {
-        let doc = await dbPlayers.findOne({ _id: playerId });
-        if (!doc) {
-          const liveSkin = players[socket.id] && safeEquippedSkinId(players[socket.id]);
-          const hasExplicitSkin = liveSkin && STORE_ITEMS[liveSkin] && STORE_ITEMS[liveSkin].type === 'skin';
-          const defaultDoc = buildDefaultPlayerDoc(playerId, hasExplicitSkin ? liveSkin : null, hasExplicitSkin);
-          await dbPlayers.insertOne(defaultDoc).catch(() => { });
-          doc = defaultDoc;
-        }
-        walletData = parseWalletDoc(doc);
-        if (players[socket.id]) {
-          const liveSkin = safeEquippedSkinId(players[socket.id]);
-          if (liveSkin && STORE_ITEMS[liveSkin] && !STARTER_SKIN_IDS.includes(liveSkin)) {
-            if (!walletData.inventory.includes(liveSkin)) walletData.inventory.push(liveSkin);
-            if (!walletData.loadout) walletData.loadout = Object.assign({}, DEFAULT_LOADOUT);
-            walletData.loadout.equippedSkin = liveSkin;
-            walletData.equippedSkin = liveSkin;
+        let doc = await dbPlayers.findOne({ _id: effectivePlayerId });
+        if (doc && doc.isRegistered && !isAuth) {
+          // Do not leak registered account data to an unauthenticated socket
+          walletData = defaultWallet();
+          walletData.playerId = effectivePlayerId;
+        } else {
+          if (!doc) {
+            const liveSkin = players[socket.id] && safeEquippedSkinId(players[socket.id]);
+            const hasExplicitSkin = liveSkin && STORE_ITEMS[liveSkin] && STORE_ITEMS[liveSkin].type === 'skin';
+            const defaultDoc = buildDefaultPlayerDoc(effectivePlayerId, hasExplicitSkin ? liveSkin : null, hasExplicitSkin);
+            await dbPlayers.insertOne(defaultDoc).catch(() => { });
+            doc = defaultDoc;
           }
-        }
-        // Lazy migration: legacy docs (coins + inventory + top-level
-        // equippedSkin) are upgraded to the full loadout schema on first read.
-        if (!doc.loadout || !Array.isArray(doc.inventory) || doc.inventory.length !== walletData.inventory.length) {
-          await persistNormalizedWallet(playerId, walletData);
+          walletData = parseWalletDoc(doc);
+          if (players[socket.id] && isAuth) {
+            const liveSkin = safeEquippedSkinId(players[socket.id]);
+            if (liveSkin && STORE_ITEMS[liveSkin] && !STARTER_SKIN_IDS.includes(liveSkin)) {
+              if (!walletData.inventory.includes(liveSkin)) walletData.inventory.push(liveSkin);
+              if (!walletData.loadout) walletData.loadout = Object.assign({}, DEFAULT_LOADOUT);
+              walletData.loadout.equippedSkin = liveSkin;
+              walletData.equippedSkin = liveSkin;
+            }
+          }
+          // Lazy migration: legacy docs (coins + inventory + top-level
+          // equippedSkin) are upgraded to the full loadout schema on first read.
+          if (!doc.loadout || !Array.isArray(doc.inventory) || doc.inventory.length !== walletData.inventory.length) {
+            if (isAuth || !doc.isRegistered) {
+              await persistNormalizedWallet(playerId, walletData);
+            }
+          }
         }
       } else {
         walletData = defaultWallet();
-        if (players[socket.id]) {
+        if (players[socket.id] && isAuth) {
           const liveSkin = safeEquippedSkinId(players[socket.id]);
           if (liveSkin && STORE_ITEMS[liveSkin] && !STARTER_SKIN_IDS.includes(liveSkin)) {
             if (!walletData.inventory.includes(liveSkin)) walletData.inventory.push(liveSkin);
@@ -1911,7 +2044,8 @@ io.on('connection', (socket) => {
         }
       }
       const chosenStarterForRegister = registerGender === 'female' ? FEMALE_STARTER_ID : MALE_STARTER_ID;
-      const updateSet = { username, password, isRegistered: true };
+      const sessionToken = crypto.randomBytes(32).toString('hex');
+      const updateSet = { username, password, isRegistered: true, sessionToken };
       if (!existingDoc || !existingDoc.genderLocked) {
         if (registerGender) {
           updateSet.gender = registerGender;
@@ -1949,10 +2083,15 @@ io.on('connection', (socket) => {
         }
       ).catch(() => { });
 
+      socket.authenticated = true;
+      socket.authUsername = username;
+      socket.authPlayerId = playerId;
+
       if (players[socket.id]) {
         players[socket.id].username = username;
         players[socket.id].isRegistered = true;
         players[socket.id].displayName = username;
+        players[socket.id].playerId = playerId;
         if (registerGender) players[socket.id].gender = registerGender;
         players[socket.id].genderLocked = registerLocked;
         if (players[socket.id].roomName) {
@@ -1964,19 +2103,30 @@ io.on('connection', (socket) => {
         wallets[socket.id].username = username;
         wallets[socket.id].isRegistered = true;
         wallets[socket.id].displayName = username;
+        wallets[socket.id].playerId = playerId;
         if (registerGender) wallets[socket.id].gender = registerGender;
         wallets[socket.id].genderLocked = registerLocked;
       }
 
+      const freshDoc = await dbPlayers.findOne({ _id: playerId });
+      const freshWallet = parseWalletDoc(freshDoc);
+      wallets[socket.id] = Object.assign(wallets[socket.id] || {}, freshWallet);
+
       socket.emit('registerResult', {
         ok: true,
         username,
+        sessionToken,
         isRegistered: true,
         displayName: username,
         playerId,
         gender: registerGender,
-        genderLocked: registerLocked
+        genderLocked: registerLocked,
+        coins: freshWallet.coins,
+        inventory: freshWallet.inventory,
+        loadout: freshWallet.loadout,
+        equippedSkin: freshWallet.equippedSkin
       });
+      emitWallet(socket, wallets[socket.id]);
     } catch (e) {
       socket.emit('registerResult', { ok: false, message: 'Registration failed.' });
     }
@@ -2004,35 +2154,150 @@ io.on('connection', (socket) => {
         return;
       }
 
+      const sessionToken = crypto.randomBytes(32).toString('hex');
+      await dbPlayers.updateOne({ _id: account._id }, { $set: { sessionToken } });
+      account.sessionToken = sessionToken;
+
+      const walletData = parseWalletDoc(account);
+      wallets[socket.id] = walletData;
+      wallets[socket.id].playerId = account._id;
+      wallets[socket.id].username = account.username;
+      wallets[socket.id].isRegistered = true;
+      wallets[socket.id].displayName = account.username;
+
+      socket.authenticated = true;
+      socket.authUsername = account.username;
+      socket.authPlayerId = account._id;
+
+      if (players[socket.id]) {
+        players[socket.id].playerId = account._id;
+        players[socket.id].username = account.username;
+        players[socket.id].isRegistered = true;
+        players[socket.id].displayName = account.username;
+        applyWalletToPlayer(players[socket.id], socket.id);
+        emitWallet(socket, players[socket.id]);
+        if (players[socket.id].roomName) {
+          io.to(players[socket.id].roomName).emit('stateUpdate', buildStateUpdatePayload(players[socket.id].roomName));
+          broadcastLeaderboard(players[socket.id].roomName);
+        }
+      } else {
+        emitWallet(socket, wallets[socket.id]);
+      }
+
       socket.emit('loginResult', {
         ok: true,
         playerId: account._id,
         username: account.username,
+        sessionToken,
         isRegistered: true,
+        displayName: account.username,
         gender: account.gender || null,
-        genderLocked: !!account.genderLocked
+        genderLocked: !!account.genderLocked,
+        coins: walletData.coins,
+        inventory: walletData.inventory,
+        loadout: walletData.loadout,
+        equippedSkin: walletData.equippedSkin
       });
     } catch (e) {
       socket.emit('loginResult', { ok: false, message: 'Login failed.' });
     }
   });
 
+  socket.on('tokenLogin', async (payload) => {
+    const username = payload && typeof payload.username === 'string' ? payload.username.trim() : '';
+    const sessionToken = payload && typeof payload.sessionToken === 'string' ? payload.sessionToken.trim() : '';
+
+    if (!dbPlayers) {
+      socket.emit('tokenLoginResult', { ok: false, message: 'Database unavailable.' });
+      return;
+    }
+    if (!username || !sessionToken || sessionToken.length < 16) {
+      socket.emit('tokenLoginResult', { ok: false, valid: false, message: 'Invalid session token.' });
+      return;
+    }
+
+    try {
+      const account = await dbPlayers.findOne({
+        username: { $regex: new RegExp('^' + username.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '$', 'i') },
+        sessionToken: sessionToken
+      });
+      if (!account) {
+        socket.emit('tokenLoginResult', { ok: false, valid: false, message: 'Session expired or invalid.' });
+        return;
+      }
+
+      authenticateSocketWithAccount(socket, account, sessionToken);
+    } catch (e) {
+      socket.emit('tokenLoginResult', { ok: false, message: 'Token authentication failed.' });
+    }
+  });
+
+  socket.on('logoutAccount', async (payload) => {
+    try {
+      const username = (payload && typeof payload.username === 'string' && payload.username.trim()) || socket.authUsername;
+      const sessionToken = (payload && typeof payload.sessionToken === 'string' && payload.sessionToken.trim());
+      if (dbPlayers) {
+        if (sessionToken) {
+          await dbPlayers.updateOne({ sessionToken }, { $unset: { sessionToken: "" } }).catch(() => {});
+        } else if (username) {
+          await dbPlayers.updateOne(
+            { username: { $regex: new RegExp('^' + username.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '$', 'i') } },
+            { $unset: { sessionToken: "" } }
+          ).catch(() => {});
+        } else if (socket.authPlayerId) {
+          await dbPlayers.updateOne({ _id: socket.authPlayerId }, { $unset: { sessionToken: "" } }).catch(() => {});
+        }
+      }
+    } catch (e) {}
+
+    socket.authenticated = false;
+    socket.authUsername = null;
+    socket.authPlayerId = null;
+
+    const guestId = 'player_' + Math.random().toString(36).substring(2, 11);
+    const guestWallet = defaultWallet();
+    guestWallet.playerId = guestId;
+    wallets[socket.id] = guestWallet;
+
+    if (players[socket.id]) {
+      players[socket.id].playerId = guestId;
+      players[socket.id].username = null;
+      players[socket.id].isRegistered = false;
+      players[socket.id].displayName = guestDisplayName(guestId);
+      players[socket.id].equippedSkin = MALE_STARTER_ID;
+      players[socket.id].loadout = Object.assign({}, DEFAULT_LOADOUT);
+      players[socket.id].inventory = DEFAULT_INVENTORY.slice();
+      emitWallet(socket, players[socket.id]);
+      if (players[socket.id].roomName) {
+        io.to(players[socket.id].roomName).emit('stateUpdate', buildStateUpdatePayload(players[socket.id].roomName));
+        broadcastLeaderboard(players[socket.id].roomName);
+      }
+    } else {
+      emitWallet(socket, guestWallet);
+    }
+
+    socket.emit('logoutResult', { ok: true });
+  });
+
   const handleJoinGame = async (data) => {
     if (players[socket.id]) return;
     data = data || {};
 
-    const playerId = (typeof data.playerId === 'string' && data.playerId.trim())
-      ? data.playerId.trim()
-      : 'player_' + Math.random().toString(36).substring(2, 11);
+    const playerId = (socket.authenticated && socket.authPlayerId)
+      ? socket.authPlayerId
+      : ((typeof data.playerId === 'string' && data.playerId.trim())
+          ? data.playerId.trim()
+          : 'player_' + Math.random().toString(36).substring(2, 11));
 
     // --- Character Skin System: resolve chosen starter from client payload ---
     const chosenStarterId = getChosenStarterFromData(data);
+    const isSocketAuth = !!(socket.authenticated && socket.authPlayerId === playerId);
 
     let walletData = null;
     if (dbPlayers) {
       try {
         const existing = await dbPlayers.findOne({ _id: playerId });
-        if (existing) {
+        if (existing && (isSocketAuth || !existing.isRegistered)) {
           walletData = parseWalletDoc(existing);
           // Ensure the chosen starter is in inventory
           if (!walletData.inventory.includes(chosenStarterId)) {
@@ -2041,13 +2306,16 @@ io.on('connection', (socket) => {
 
           let activeSkin = (walletData.loadout && walletData.loadout.equippedSkin) || walletData.equippedSkin;
 
-          // If client explicitly sent a valid skin, respect client's choice
+          // If client explicitly sent a valid skin, respect client's choice only if starter or owned by auth user
           const incomingSkin = (data && (data.equippedSkin || data.skinId));
           const cleanItem = incomingSkin ? itemForId(incomingSkin) : null;
           const cleanIncoming = cleanItem ? cleanItem.id : cleanItemId(incomingSkin);
           if (cleanIncoming && STORE_ITEMS[cleanIncoming] && STORE_ITEMS[cleanIncoming].type === 'skin') {
-            activeSkin = cleanIncoming;
-            if (!walletData.inventory.includes(cleanIncoming)) walletData.inventory.push(cleanIncoming);
+            if (isSocketAuth && walletData.inventory.includes(cleanIncoming)) {
+              activeSkin = cleanIncoming;
+            } else if (!isSocketAuth && STARTER_SKIN_IDS.includes(cleanIncoming)) {
+              activeSkin = cleanIncoming;
+            }
           }
 
           // Locked gender handling:
@@ -2073,26 +2341,30 @@ io.on('connection', (socket) => {
             activeSkin = chosenStarterId;
           }
 
-          walletData.loadout.equippedSkin = activeSkin;
-          walletData.equippedSkin = activeSkin;
-          await persistNormalizedWallet(playerId, walletData);
-        } else {
-          let initialSkin = chosenStarterId;
-          const incomingSkin = (data && (data.equippedSkin || data.skinId));
-          const cleanItem = incomingSkin ? itemForId(incomingSkin) : null;
-          const cleanIncoming = cleanItem ? cleanItem.id : (incomingSkin && typeof incomingSkin === 'string' ? cleanItemId(incomingSkin) : null);
-          if (cleanIncoming && STORE_ITEMS[cleanIncoming] && STORE_ITEMS[cleanIncoming].type === 'skin') {
-            initialSkin = cleanIncoming;
+          if (!isSocketAuth) {
+            // Strictly enforce starter skin and default loadout on guests
+            activeSkin = chosenStarterId;
+            walletData.loadout = {
+              equippedSkin: activeSkin,
+              primaryGun: DEFAULT_LOADOUT.primaryGun,
+              secondaryGun: DEFAULT_LOADOUT.secondaryGun,
+              primaryKnife: DEFAULT_LOADOUT.primaryKnife,
+              secondaryKnife: DEFAULT_LOADOUT.secondaryKnife
+            };
+            walletData.inventory = Array.from(new Set([...DEFAULT_INVENTORY, activeSkin]));
+            walletData.equippedSkin = activeSkin;
+          } else {
+            walletData.loadout.equippedSkin = activeSkin;
+            walletData.equippedSkin = activeSkin;
+            await persistNormalizedWallet(playerId, walletData);
           }
+        } else {
           const hasGender = !!data.gender || !!data.starterSkin;
           const newDoc = buildDefaultPlayerDoc(playerId, chosenStarterId, hasGender);
-          await dbPlayers.insertOne(newDoc).catch(() => { });
-          walletData = parseWalletDoc(newDoc);
-          if (cleanIncoming && !walletData.inventory.includes(cleanIncoming)) {
-            walletData.inventory.push(cleanIncoming);
-            walletData.loadout.equippedSkin = cleanIncoming;
-            walletData.equippedSkin = cleanIncoming;
+          if (isSocketAuth) {
+            await dbPlayers.insertOne(newDoc).catch(() => { });
           }
+          walletData = parseWalletDoc(newDoc);
         }
       } catch (dbErr) {
         walletData = null;
@@ -2218,19 +2490,42 @@ io.on('connection', (socket) => {
       const item = itemForId(incomingSkin);
       const cleanId = item ? item.id : cleanItemId(incomingSkin);
       if (cleanId && STORE_ITEMS[cleanId] && STORE_ITEMS[cleanId].type === 'skin' && cleanId !== 'default') {
-        players[socket.id].equippedSkin = cleanId;
-        players[socket.id].skinId = cleanId;
-        players[socket.id].loadout.equippedSkin = cleanId;
-        if (!players[socket.id].inventory.includes(cleanId)) {
-          players[socket.id].inventory.push(cleanId);
-        }
-        if (wallets[socket.id]) {
-          wallets[socket.id].equippedSkin = cleanId;
-          if (wallets[socket.id].loadout) wallets[socket.id].loadout.equippedSkin = cleanId;
-          if (Array.isArray(wallets[socket.id].inventory) && !wallets[socket.id].inventory.includes(cleanId)) {
-            wallets[socket.id].inventory.push(cleanId);
+        if (!isSocketAuth) {
+          // Unauthenticated Guest: ignore any store skin ID!
+        } else if (wallets[socket.id] && Array.isArray(wallets[socket.id].inventory) && wallets[socket.id].inventory.includes(cleanId)) {
+          players[socket.id].equippedSkin = cleanId;
+          players[socket.id].skinId = cleanId;
+          players[socket.id].loadout.equippedSkin = cleanId;
+          if (wallets[socket.id]) {
+            wallets[socket.id].equippedSkin = cleanId;
+            if (wallets[socket.id].loadout) wallets[socket.id].loadout.equippedSkin = cleanId;
           }
         }
+      }
+    }
+
+    if (!isSocketAuth) {
+      // Strictly enforce default player skin & weapon skins for guests on the server side
+      players[socket.id].equippedSkin = chosenStarterId;
+      players[socket.id].skinId = chosenStarterId;
+      players[socket.id].loadout = {
+        equippedSkin: chosenStarterId,
+        primaryGun: DEFAULT_LOADOUT.primaryGun,
+        secondaryGun: DEFAULT_LOADOUT.secondaryGun,
+        primaryKnife: DEFAULT_LOADOUT.primaryKnife,
+        secondaryKnife: DEFAULT_LOADOUT.secondaryKnife
+      };
+      players[socket.id].inventory = Array.from(new Set([...DEFAULT_INVENTORY, chosenStarterId]));
+      players[socket.id].isRegistered = false;
+      players[socket.id].username = null;
+      players[socket.id].displayName = guestDisplayName(playerId);
+      if (wallets[socket.id]) {
+        wallets[socket.id].equippedSkin = chosenStarterId;
+        wallets[socket.id].loadout = Object.assign({}, players[socket.id].loadout);
+        wallets[socket.id].inventory = players[socket.id].inventory.slice();
+        wallets[socket.id].isRegistered = false;
+        wallets[socket.id].username = null;
+        wallets[socket.id].displayName = guestDisplayName(playerId);
       }
     }
 

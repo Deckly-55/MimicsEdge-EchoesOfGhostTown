@@ -7,7 +7,49 @@ import * as SkeletonUtils from 'three/addons/utils/SkeletonUtils.js';
 // ===========================
 // Group 5 — Frictionless browser auth (Session identity)
 // ===========================
-let persistentPlayerId = sessionStorage.getItem('propHuntPlayerId');
+const LS_AUTH_DATA = 'prophunt.auth';
+const LS_AUTH_USERNAME = 'prophunt.username';
+const LS_AUTH_TOKEN = 'prophunt.sessionToken';
+
+function saveAuth(username, token) {
+  if (!username || !token) return;
+  try {
+    localStorage.setItem(LS_AUTH_DATA, JSON.stringify({ username, sessionToken: token }));
+    localStorage.setItem(LS_AUTH_USERNAME, username);
+    localStorage.setItem(LS_AUTH_TOKEN, token);
+  } catch (e) {}
+}
+
+function getSavedAuth() {
+  try {
+    const raw = localStorage.getItem(LS_AUTH_DATA);
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      if (parsed && parsed.username && parsed.sessionToken) return parsed;
+    }
+    const u = localStorage.getItem(LS_AUTH_USERNAME);
+    const t = localStorage.getItem(LS_AUTH_TOKEN);
+    if (u && t) return { username: u, sessionToken: t };
+  } catch (e) {}
+  return null;
+}
+
+function clearAuth() {
+  try {
+    localStorage.removeItem(LS_AUTH_DATA);
+    localStorage.removeItem(LS_AUTH_USERNAME);
+    localStorage.removeItem(LS_AUTH_TOKEN);
+    localStorage.removeItem('prophunt.playerId');
+  } catch (e) {}
+}
+
+const _initialSavedAuth = getSavedAuth();
+let isAuthPending = !!(_initialSavedAuth && _initialSavedAuth.username && _initialSavedAuth.sessionToken);
+
+let persistentPlayerId = null;
+try {
+  persistentPlayerId = localStorage.getItem('prophunt.playerId') || sessionStorage.getItem('propHuntPlayerId');
+} catch (e) {}
 if (!persistentPlayerId) {
   persistentPlayerId = 'player_' + Math.random().toString(36).substring(2, 11);
   try {
@@ -510,6 +552,7 @@ function cleanSkinId(rawId) {
 }
 
 function readSavedEquippedSkin() {
+  if (!isRegistered && !isAuthPending) return null; // Guest MUST NOT load cached store skins from localStorage
   try {
     const saved = localStorage.getItem(LS_EQUIPPED_SKIN);
     const clean = cleanSkinId(saved);
@@ -524,18 +567,21 @@ function persistEquippedSkin(skinId) {
   if (!skinId) return;
   const clean = cleanSkinId(skinId) || skinId;
   if (!STORE_CATALOG[clean] || STORE_CATALOG[clean].type !== 'skin') return;
+  if (!isRegistered && !isAuthPending && !STARTER_SKIN_IDS.includes(clean)) return; // Never equip store skins for guests
   myEquippedSkin = clean;
   myLoadout.equippedSkin = clean;
   window.__myEquippedSkin = clean;
-  try {
-    localStorage.setItem(LS_EQUIPPED_SKIN, clean);
-    localStorage.setItem('prophunt.starterSkinId', clean);
-  } catch (e) {}
+  if (isRegistered || isAuthPending) {
+    try {
+      localStorage.setItem(LS_EQUIPPED_SKIN, clean);
+      localStorage.setItem('prophunt.starterSkinId', clean);
+    } catch (e) {}
+  }
 }
 
 const LOADOUT_SLOTS = ['equippedSkin', 'primaryGun', 'secondaryGun', 'primaryKnife', 'secondaryKnife'];
 const DEFAULT_LOADOUT = {
-  equippedSkin: readSavedEquippedSkin() || MALE_STARTER_ID,
+  equippedSkin: MALE_STARTER_ID,
   primaryGun: 'standardRifle',
   secondaryGun: 'sidearmPistol',
   primaryKnife: 'fieldBlade',
@@ -548,8 +594,10 @@ function guaranteedStarterSkinId() {
   return STARTER_SKIN_IDS.includes(chosenStarterSkinId) ? chosenStarterSkinId : MALE_STARTER_ID;
 }
 function defaultEquippedSkinId() {
-  const saved = readSavedEquippedSkin();
-  if (saved && STORE_CATALOG[saved]) return saved;
+  if (isRegistered) {
+    const saved = readSavedEquippedSkin();
+    if (saved && STORE_CATALOG[saved]) return saved;
+  }
   return guaranteedStarterSkinId();
 }
 
@@ -616,8 +664,8 @@ let myInventory = DEFAULT_INVENTORY.slice();
 let myLoadout = Object.assign({}, DEFAULT_LOADOUT);
 let myEquippedSkin = DEFAULT_LOADOUT.equippedSkin;
 let isRegistered = false;
-let myUsername = null;
-let myDisplayName = 'Guest_' + String(persistentPlayerId).slice(-4);
+let myUsername = _initialSavedAuth ? _initialSavedAuth.username : null;
+let myDisplayName = _initialSavedAuth ? _initialSavedAuth.username : ('Guest_' + String(persistentPlayerId).slice(-4));
 
 let starterGender = null;
 let chosenStarterSkinId = null;
@@ -733,7 +781,14 @@ const authError = document.getElementById('authError');
 const authRegisterBtn = document.getElementById('authRegisterBtn');
 const authLoginBtn = document.getElementById('authLoginBtn');
 const authCloseBtn = document.getElementById('authCloseBtn');
+const authGuestBtn = document.getElementById('authGuestBtn');
+const authModalLogoutBtn = document.getElementById('authModalLogoutBtn');
+const authModalTitle = document.getElementById('authModalTitle');
+const authModalSubtitle = document.getElementById('authModalSubtitle');
+const authInputGroup = document.getElementById('authInputGroup');
+const authActionBtns = document.getElementById('authActionBtns');
 const btnAuth = document.getElementById('btn-auth');
+const btnLogout = document.getElementById('btn-logout');
 const menuAccountLabel = document.getElementById('menuAccountLabel');
 
 const starterOverlay = document.getElementById('starterOverlay');
@@ -4926,13 +4981,17 @@ function joinGame(options) {
   }
 
   opts.playerId = persistentPlayerId;
-  const starterId = chosenStarterSkinId || defaultEquippedSkinId();
+  const starterId = guaranteedStarterSkinId();
   opts.starterSkin = starterId;
-  const savedSkin = readSavedEquippedSkin();
-  const activeSkin = myLoadout.equippedSkin || myEquippedSkin || savedSkin || starterId;
+  const savedSkin = isRegistered ? readSavedEquippedSkin() : null;
+  let activeSkin = isRegistered ? (myLoadout.equippedSkin || myEquippedSkin || savedSkin || starterId) : starterId;
+  if (!isRegistered || (!STARTER_SKIN_IDS.includes(activeSkin) && !myInventory.includes(activeSkin))) {
+    if (!isRegistered) activeSkin = starterId;
+  }
   opts.equippedSkin = activeSkin;
   opts.skinId = activeSkin;
   opts.gender = starterGender || (starterId === FEMALE_STARTER_ID ? 'female' : 'male');
+  opts.isRegistered = isRegistered;
   socket.emit('joinGame', opts);
   if (opts.matchType === 'private' && !opts.roomCode) {
     socket.emit('createRoom', opts);
@@ -4950,28 +5009,32 @@ function joinGame(options) {
 }
 
 function createRoom(options) {
-  const savedSkin = readSavedEquippedSkin();
-  const activeSkin = myLoadout.equippedSkin || myEquippedSkin || savedSkin || (chosenStarterSkinId || defaultEquippedSkinId());
+  const starterId = guaranteedStarterSkinId();
+  const savedSkin = isRegistered ? readSavedEquippedSkin() : null;
+  const activeSkin = isRegistered ? (myLoadout.equippedSkin || myEquippedSkin || savedSkin || starterId) : starterId;
   const opts = Object.assign({
     matchType: 'private',
     zone: 'oldCityCenter',
     timeLimit: DEFAULT_PRIVATE_TIME_LIMIT,
     roomCode: null,
     equippedSkin: activeSkin,
-    skinId: activeSkin
+    skinId: activeSkin,
+    isRegistered: isRegistered
   }, options || {});
   joinGame(opts);
 }
 
 function joinRoom(roomCode) {
-  const savedSkin = readSavedEquippedSkin();
-  const activeSkin = myLoadout.equippedSkin || myEquippedSkin || savedSkin || (chosenStarterSkinId || defaultEquippedSkinId());
+  const starterId = guaranteedStarterSkinId();
+  const savedSkin = isRegistered ? readSavedEquippedSkin() : null;
+  const activeSkin = isRegistered ? (myLoadout.equippedSkin || myEquippedSkin || savedSkin || starterId) : starterId;
   joinGame({
     matchType: 'private',
     zone: null,
     roomCode: roomCode,
     equippedSkin: activeSkin,
-    skinId: activeSkin
+    skinId: activeSkin,
+    isRegistered: isRegistered
   });
 }
 
@@ -5135,7 +5198,59 @@ if (settingsCloseBtn) {
   settingsCloseBtn.addEventListener('click', closeHostSettings);
 }
 
+function resetGuestDefaults() {
+  isAuthPending = false;
+  isRegistered = false;
+  myUsername = null;
+  const guestId = 'player_' + Math.random().toString(36).substring(2, 11);
+  persistentPlayerId = guestId;
+  try {
+    sessionStorage.setItem('propHuntPlayerId', guestId);
+    localStorage.removeItem('prophunt.playerId');
+  } catch (e) {}
+
+  const starter = guaranteedStarterSkinId();
+  myEquippedSkin = starter;
+  myLoadout = {
+    equippedSkin: starter,
+    primaryGun: DEFAULT_LOADOUT.primaryGun,
+    secondaryGun: DEFAULT_LOADOUT.secondaryGun,
+    primaryKnife: DEFAULT_LOADOUT.primaryKnife,
+    secondaryKnife: DEFAULT_LOADOUT.secondaryKnife
+  };
+  myInventory = Array.from(new Set([...DEFAULT_INVENTORY, starter]));
+  myCoins = 0;
+
+  try {
+    localStorage.removeItem(LS_EQUIPPED_SKIN);
+    localStorage.setItem('prophunt.starterSkinId', starter);
+  } catch (e) {}
+
+  myDisplayName = 'Guest_' + String(guestId).slice(-4);
+  updateAccountLabel();
+  refreshStoreUi();
+  refreshCharacterPreview();
+  updateWeaponHud();
+
+  if (typeof players !== 'undefined' && typeof myId !== 'undefined' && players[myId]) {
+    players[myId].equippedSkin = starter;
+    if (players[myId].loadout) players[myId].loadout.equippedSkin = starter;
+    players[myId].inventory = myInventory.slice();
+    updatePlayerMeshes();
+  }
+}
+
 function normalizeMyLoadout(loadout, inventory) {
+  if (!isRegistered) {
+    const starter = guaranteedStarterSkinId();
+    return {
+      equippedSkin: starter,
+      primaryGun: DEFAULT_LOADOUT.primaryGun,
+      secondaryGun: DEFAULT_LOADOUT.secondaryGun,
+      primaryKnife: DEFAULT_LOADOUT.primaryKnife,
+      secondaryKnife: DEFAULT_LOADOUT.secondaryKnife
+    };
+  }
   const owned = new Set(Array.isArray(inventory) ? inventory : myInventory);
   const savedSkin = readSavedEquippedSkin();
   if (savedSkin) owned.add(savedSkin);
@@ -5169,6 +5284,20 @@ function ensureExclusiveStarterInventory() {
 }
 
 function applyLoadoutState(inventory, loadout) {
+  if (!isRegistered) {
+    const starter = guaranteedStarterSkinId();
+    myInventory = Array.from(new Set([...DEFAULT_INVENTORY, starter]));
+    myLoadout = {
+      equippedSkin: starter,
+      primaryGun: DEFAULT_LOADOUT.primaryGun,
+      secondaryGun: DEFAULT_LOADOUT.secondaryGun,
+      primaryKnife: DEFAULT_LOADOUT.primaryKnife,
+      secondaryKnife: DEFAULT_LOADOUT.secondaryKnife
+    };
+    myEquippedSkin = starter;
+    return;
+  }
+
   const savedSkin = readSavedEquippedSkin();
   if (Array.isArray(inventory)) {
     const set = new Set(inventory);
@@ -5210,27 +5339,40 @@ function updateAllCoinCounters() {
 
 function updateAccountLabel() {
   if (menuAccountLabel) {
-    const namePart = isRegistered ? ('Signed in as ' + (myUsername || myDisplayName)) : ('Playing as ' + myDisplayName);
-    menuAccountLabel.textContent = `${namePart} · 🪙 ${Number(myCoins || 0).toLocaleString()} Coins`;
+    let namePart;
+    if (isRegistered) {
+      namePart = 'Signed in as ' + (myUsername || myDisplayName);
+      menuAccountLabel.textContent = `${namePart} · 🪙 ${Number(myCoins || 0).toLocaleString()} Coins`;
+    } else if (isAuthPending) {
+      namePart = 'Signing in as ' + (myUsername || myDisplayName);
+      menuAccountLabel.textContent = `${namePart}…`;
+    } else {
+      namePart = 'Playing as ' + myDisplayName;
+      menuAccountLabel.textContent = `${namePart} · 🪙 ${Number(myCoins || 0).toLocaleString()} Coins`;
+    }
   }
-  if (btnAuth) btnAuth.textContent = isRegistered ? 'Account' : 'Register / Login';
+  if (btnAuth) btnAuth.textContent = (isRegistered || isAuthPending) ? 'Account' : 'Register / Login';
+  if (btnLogout) {
+    if (isRegistered || isAuthPending) {
+      btnLogout.classList.remove('hidden');
+    } else {
+      btnLogout.classList.add('hidden');
+    }
+  }
 }
 
 function applyWalletPayload(data) {
   if (!data) return;
+  // Guard: If auto-login is pending or user is already registered, NEVER overwrite menu or state with guest payload
+  if ((isAuthPending || isRegistered) && data.isRegistered === false) {
+    return;
+  }
   if (typeof data.coins === 'number') myCoins = data.coins;
-  if (data.loadout || data.inventory !== undefined || typeof data.equippedSkin === 'string') {
-    applyLoadoutState(data.inventory, data.loadout || { equippedSkin: data.equippedSkin });
+  if (typeof data.isRegistered === 'boolean') {
+    isRegistered = data.isRegistered;
+    if (isRegistered) isAuthPending = false;
   }
-  if (Array.isArray(data.ownedWeapons)) {
-    for (const wId of data.ownedWeapons) {
-      if (!myInventory.includes(wId)) myInventory.push(wId);
-    }
-  }
-  if (data.ok && data.itemId) {
-    if (!myInventory.includes(data.itemId)) myInventory.push(data.itemId);
-  }
-  if (typeof data.isRegistered === 'boolean') isRegistered = data.isRegistered;
+  if (data.username !== undefined) myUsername = data.username || null;
   if (typeof data.genderLocked === 'boolean') {
     isGenderLocked = data.genderLocked;
     try { localStorage.setItem(LS_GENDER_LOCKED, data.genderLocked ? 'true' : 'false'); } catch (e) {}
@@ -5248,12 +5390,22 @@ function applyWalletPayload(data) {
     } catch (e) {}
     ensureExclusiveStarterInventory();
   }
-  if (data.username !== undefined) myUsername = data.username || null;
+  if (data.loadout || data.inventory !== undefined || typeof data.equippedSkin === 'string') {
+    applyLoadoutState(data.inventory, data.loadout || { equippedSkin: data.equippedSkin });
+  }
+  if (Array.isArray(data.ownedWeapons) && isRegistered) {
+    for (const wId of data.ownedWeapons) {
+      if (!myInventory.includes(wId)) myInventory.push(wId);
+    }
+  }
+  if (data.ok && data.itemId && isRegistered) {
+    if (!myInventory.includes(data.itemId)) myInventory.push(data.itemId);
+  }
   if (typeof data.displayName === 'string' && data.displayName) {
     myDisplayName = data.displayName;
   } else if (isRegistered && myUsername) {
     myDisplayName = myUsername;
-  } else {
+  } else if (!isRegistered && !isAuthPending) {
     myDisplayName = 'Guest_' + String(persistentPlayerId).slice(-4);
   }
   updateAllCoinCounters();
@@ -5267,6 +5419,21 @@ function openAuthMenu() {
     authError.textContent = '';
     authError.classList.add('hidden');
   }
+  if (isRegistered) {
+    if (authModalTitle) authModalTitle.textContent = 'ACCOUNT';
+    if (authModalSubtitle) authModalSubtitle.textContent = `Signed in as ${myUsername || myDisplayName}`;
+    if (authInputGroup) authInputGroup.classList.add('hidden');
+    if (authActionBtns) authActionBtns.classList.add('hidden');
+    if (authGuestBtn) authGuestBtn.classList.add('hidden');
+    if (authModalLogoutBtn) authModalLogoutBtn.classList.remove('hidden');
+  } else {
+    if (authModalTitle) authModalTitle.textContent = 'ACCOUNT';
+    if (authModalSubtitle) authModalSubtitle.textContent = 'Enter a unique username and password.';
+    if (authInputGroup) authInputGroup.classList.remove('hidden');
+    if (authActionBtns) authActionBtns.classList.remove('hidden');
+    if (authGuestBtn) authGuestBtn.classList.remove('hidden');
+    if (authModalLogoutBtn) authModalLogoutBtn.classList.add('hidden');
+  }
   authOverlay.classList.remove('hidden');
 }
 
@@ -5278,6 +5445,22 @@ function showAuthError(message) {
   if (!authError) return;
   authError.textContent = message || 'Something went wrong.';
   authError.classList.remove('hidden');
+}
+
+function logoutUser() {
+  const savedAuth = getSavedAuth();
+  if (socket) {
+    socket.emit('logoutAccount', savedAuth || {});
+  }
+  isAuthPending = false;
+  clearAuth();
+  try {
+    localStorage.removeItem('prophunt.playerId');
+    localStorage.removeItem(LS_EQUIPPED_SKIN);
+  } catch (e) {}
+  resetGuestDefaults();
+  closeAuthMenu();
+  openAuthMenu();
 }
 
 function isOwnedItem(itemId) {
@@ -6398,7 +6581,24 @@ document.getElementById('btn-skins').addEventListener('click', () => {
   openStore();
 });
 if (btnAuth) { btnAuth.addEventListener('click', () => { openAuthMenu(); }); }
+if (btnLogout) { btnLogout.addEventListener('click', logoutUser); }
 if (authCloseBtn) authCloseBtn.addEventListener('click', closeAuthMenu);
+if (authGuestBtn) {
+  authGuestBtn.addEventListener('click', () => {
+    isAuthPending = false;
+    clearAuth();
+    try {
+      localStorage.removeItem('prophunt.playerId');
+      localStorage.removeItem(LS_EQUIPPED_SKIN);
+    } catch (e) {}
+    closeAuthMenu();
+    resetGuestDefaults();
+    if (socket) {
+      socket.emit('requestWallet', persistentPlayerId);
+    }
+  });
+}
+if (authModalLogoutBtn) { authModalLogoutBtn.addEventListener('click', logoutUser); }
 if (authRegisterBtn) {
   authRegisterBtn.addEventListener('click', () => {
     if (!socket) return;
@@ -6622,9 +6822,22 @@ function leaveMatchToMainMenu() {
 }
 
 function attachSocketListeners() {
-  socket.on('registerResult', (data) => {
+  socket.on('connect', () => {
+    const auth = getSavedAuth();
+    if (auth && auth.username && auth.sessionToken) {
+      socket.auth = { username: auth.username, sessionToken: auth.sessionToken };
+      socket.emit('tokenLogin', { username: auth.username, sessionToken: auth.sessionToken });
+    }
+  });
+
+  socket.on('tokenLoginResult', (data) => {
+    isAuthPending = false;
     if (data && data.ok) {
+      isRegistered = true;
+      if (data.sessionToken) saveAuth(data.username, data.sessionToken);
       sessionStorage.setItem('propHuntPlayerId', data.playerId);
+      try { localStorage.setItem('prophunt.playerId', data.playerId); } catch (e) {}
+      persistentPlayerId = data.playerId;
       if (data.gender) {
         localStorage.setItem(LS_STARTER_GENDER, data.gender);
         const starter = STARTER_BY_GENDER[data.gender];
@@ -6636,7 +6849,43 @@ function attachSocketListeners() {
       if (typeof data.genderLocked === 'boolean') {
         localStorage.setItem(LS_GENDER_LOCKED, data.genderLocked ? 'true' : 'false');
       }
-      window.location.reload();
+      closeAuthMenu();
+      applyWalletPayload(data);
+      updateAccountLabel();
+    } else {
+      if (data && data.valid === false) {
+        clearAuth();
+        try { localStorage.removeItem('prophunt.playerId'); } catch (e) {}
+        resetGuestDefaults();
+        openAuthMenu();
+      } else {
+        showAuthError((data && data.message) || 'Login connection issue. Retrying…');
+      }
+    }
+  });
+
+  socket.on('registerResult', (data) => {
+    if (data && data.ok) {
+      isAuthPending = false;
+      isRegistered = true;
+      if (data.sessionToken) saveAuth(data.username, data.sessionToken);
+      sessionStorage.setItem('propHuntPlayerId', data.playerId);
+      try { localStorage.setItem('prophunt.playerId', data.playerId); } catch (e) {}
+      persistentPlayerId = data.playerId;
+      if (data.gender) {
+        localStorage.setItem(LS_STARTER_GENDER, data.gender);
+        const starter = STARTER_BY_GENDER[data.gender];
+        if (starter) {
+          localStorage.setItem(LS_STARTER_MODEL, starter.file);
+          localStorage.setItem(LS_STARTER_SKIN, starter.id);
+        }
+      }
+      if (typeof data.genderLocked === 'boolean') {
+        localStorage.setItem(LS_GENDER_LOCKED, data.genderLocked ? 'true' : 'false');
+      }
+      closeAuthMenu();
+      applyWalletPayload(data);
+      updateAccountLabel();
     } else {
       showAuthError((data && data.message) || 'Registration failed.');
     }
@@ -6644,7 +6893,12 @@ function attachSocketListeners() {
 
   socket.on('loginResult', (data) => {
     if (data && data.ok) {
+      isAuthPending = false;
+      isRegistered = true;
+      if (data.sessionToken) saveAuth(data.username, data.sessionToken);
       sessionStorage.setItem('propHuntPlayerId', data.playerId);
+      try { localStorage.setItem('prophunt.playerId', data.playerId); } catch (e) {}
+      persistentPlayerId = data.playerId;
       if (data.gender) {
         localStorage.setItem(LS_STARTER_GENDER, data.gender);
         const starter = STARTER_BY_GENDER[data.gender];
@@ -6656,10 +6910,18 @@ function attachSocketListeners() {
       if (typeof data.genderLocked === 'boolean') {
         localStorage.setItem(LS_GENDER_LOCKED, data.genderLocked ? 'true' : 'false');
       }
-      window.location.reload();
+      closeAuthMenu();
+      applyWalletPayload(data);
+      updateAccountLabel();
     } else {
       showAuthError((data && data.message) || 'Login failed.');
     }
+  });
+
+  socket.on('logoutResult', () => {
+    isAuthPending = false;
+    isRegistered = false;
+    resetGuestDefaults();
   });
 
   socket.on('genderResult', (data) => {
@@ -8320,12 +8582,32 @@ async function start() {
       ? window.location.origin
       : 'https://ghosttown-prophunt.onrender.com';
     // eslint-disable-next-line no-undef
-    socket = io(socketUrl);
+    const savedAuth = getSavedAuth();
+    if (savedAuth && savedAuth.username && savedAuth.sessionToken) {
+      isAuthPending = true;
+      myUsername = savedAuth.username;
+      myDisplayName = savedAuth.username;
+    } else {
+      isAuthPending = false;
+    }
+
+    socket = io(socketUrl, {
+      auth: (savedAuth && savedAuth.username && savedAuth.sessionToken) ? {
+        username: savedAuth.username,
+        sessionToken: savedAuth.sessionToken
+      } : {}
+    });
     attachSocketListeners();
     initStarterSelection();
     initPropHotbar();
+    updateAccountLabel();
 
-    socket.emit('requestWallet', persistentPlayerId);
+    if (!savedAuth || !savedAuth.username || !savedAuth.sessionToken) {
+      resetGuestDefaults();
+      openAuthMenu();
+      socket.emit('requestWallet', persistentPlayerId);
+    }
+
     animate();
   } catch (err) {
     showLoadingError(err);

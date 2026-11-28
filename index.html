@@ -3591,6 +3591,7 @@
         <hr class="menu-divider" />
         <p id="menuAccountLabel" style="color:#9aa6b2;font-size:13px;margin:0 0 8px;">Playing as Guest</p>
         <button class="menu-btn menu-btn-secondary" id="btn-auth">Register / Login</button>
+        <button class="menu-btn menu-btn-secondary hidden" id="btn-logout" style="border-color: #e74c3c; color: #e74c3c; margin-top: 6px;">Log Out</button>
         <div class="menu-btn-pair">
           <button class="menu-btn menu-btn-secondary" id="btn-character">👤 Character</button>
           <button class="menu-btn menu-btn-secondary" id="btn-skins">🛒 Store</button>
@@ -5012,20 +5013,26 @@
   <!-- Group 5 — Authentication Overlay -->
   <div id="authOverlay" class="hidden menu-overlay">
     <div class="menu-panel">
-      <h2 style="color: #f1c40f; margin-top: 0; letter-spacing: 0.05em;">ACCOUNT</h2>
-      <p style="color: #9aa6b2; font-size: 13px; margin-bottom: 20px;">Enter a unique username and password.</p>
+      <h2 id="authModalTitle" style="color: #f1c40f; margin-top: 0; letter-spacing: 0.05em;">ACCOUNT</h2>
+      <p id="authModalSubtitle" style="color: #9aa6b2; font-size: 13px; margin-bottom: 20px;">Enter a unique username and password.</p>
       
-      <input id="authUsername" type="text" placeholder="Username" style="display: block; width: 100%; box-sizing: border-box; padding: 12px; margin-bottom: 12px; background: #0a0f14; border: 2px solid #4a5a66; color: #f1c40f; font-weight: bold; border-radius: 6px; outline: none;" autocomplete="off" />
-      
-      <input id="authPassword" type="password" placeholder="Password" style="display: block; width: 100%; box-sizing: border-box; padding: 12px; margin-bottom: 20px; background: #0a0f14; border: 2px solid #4a5a66; color: #fff; font-weight: bold; border-radius: 6px; outline: none;" />
+      <div id="authInputGroup">
+        <input id="authUsername" type="text" placeholder="Username" style="display: block; width: 100%; box-sizing: border-box; padding: 12px; margin-bottom: 12px; background: #0a0f14; border: 2px solid #4a5a66; color: #f1c40f; font-weight: bold; border-radius: 6px; outline: none;" autocomplete="off" />
+        
+        <input id="authPassword" type="password" placeholder="Password" style="display: block; width: 100%; box-sizing: border-box; padding: 12px; margin-bottom: 20px; background: #0a0f14; border: 2px solid #4a5a66; color: #fff; font-weight: bold; border-radius: 6px; outline: none;" />
+      </div>
       
       <div id="authError" class="hidden" style="color: #ff8a7a; background: rgba(231, 76, 60, 0.15); border: 1px solid rgba(231, 76, 60, 0.55); padding: 8px; border-radius: 6px; margin-bottom: 15px; font-size: 13px;"></div>
       
-      <div style="display: flex; gap: 10px; margin-bottom: 10px;">
+      <div id="authActionBtns" style="display: flex; gap: 10px; margin-bottom: 10px;">
         <button id="authLoginBtn" class="menu-btn" style="margin: 0;">Login</button>
         <button id="authRegisterBtn" class="menu-btn" style="margin: 0; background: #2ecc71; color: #07170d;">Register</button>
       </div>
-      <button id="authCloseBtn" class="menu-btn menu-btn-secondary" style="margin: 0;">Cancel</button>
+      <div style="display: flex; gap: 10px; margin-bottom: 10px;">
+        <button id="authGuestBtn" class="menu-btn menu-btn-secondary" style="margin: 0;">Play as Guest</button>
+        <button id="authCloseBtn" class="menu-btn menu-btn-secondary" style="margin: 0;">Cancel</button>
+      </div>
+      <button id="authModalLogoutBtn" class="menu-btn hidden" style="margin: 0; background: #e74c3c; color: #fff;">Log Out</button>
     </div>
   </div>
 
