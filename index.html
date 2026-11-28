@@ -386,6 +386,172 @@
     50% { opacity: 0.45; }
   }
 
+  /* ====================================================
+     Prop Disguise Hotbar UI (Centered bottom glassmorphism)
+     ==================================================== */
+  #propHotbarContainer {
+    position: fixed;
+    bottom: 12px;
+    left: 50%;
+    transform: translateX(-50%);
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    z-index: 8;
+    pointer-events: none;
+    user-select: none;
+    -webkit-user-select: none;
+    transition: opacity 0.2s ease, transform 0.2s ease;
+  }
+  #propHotbarContainer.hidden {
+    display: none !important;
+  }
+  #propHotbarHeader {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    width: 100%;
+    box-sizing: border-box;
+    margin-bottom: 6px;
+    padding: 3px 12px;
+    border-radius: 6px;
+    background: rgba(10, 16, 26, 0.72);
+    backdrop-filter: blur(8px);
+    -webkit-backdrop-filter: blur(8px);
+    border: 1px solid rgba(255, 255, 255, 0.12);
+    color: #ffffff;
+    font-size: 12px;
+    letter-spacing: 0.05em;
+  }
+  #propHotbarTitle {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    font-weight: 600;
+  }
+  .hotbar-control-hint {
+    color: #cbd5e1;
+    font-size: 11px;
+    font-weight: 600;
+    letter-spacing: 0.03em;
+    text-shadow: 0 1px 3px rgba(0, 0, 0, 0.9);
+    padding: 0 10px;
+    white-space: nowrap;
+    text-align: center;
+  }
+  .hotbar-badge {
+    color: #00e5ff;
+    font-size: 10px;
+    font-weight: 800;
+    letter-spacing: 0.1em;
+    background: rgba(0, 229, 255, 0.16);
+    border: 1px solid rgba(0, 229, 255, 0.35);
+    border-radius: 4px;
+    padding: 1px 6px;
+  }
+  #propHotbarName {
+    color: #00e5ff;
+    font-weight: 700;
+    text-shadow: 0 0 10px rgba(0, 229, 255, 0.6);
+    max-width: 320px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  #propHotbarPageLabel {
+    font-size: 11px;
+    font-weight: 700;
+    color: #ffd166;
+    background: rgba(255, 209, 102, 0.15);
+    border: 1px solid rgba(255, 209, 102, 0.32);
+    padding: 1px 8px;
+    border-radius: 10px;
+  }
+  #propHotbarBoxes {
+    display: flex;
+    flex-direction: row;
+    gap: 4px;
+    justify-content: center;
+    align-items: center;
+  }
+  .prop-hotbar-box {
+    width: 44px;
+    height: 44px;
+    border-radius: 8px;
+    background: rgba(12, 18, 28, 0.68);
+    backdrop-filter: blur(8px);
+    -webkit-backdrop-filter: blur(8px);
+    border: 1px solid rgba(255, 255, 255, 0.16);
+    box-shadow: 0 4px 12px rgba(0, 0, 0, 0.4), inset 0 1px 0 rgba(255, 255, 255, 0.08);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    position: relative;
+    overflow: hidden;
+    box-sizing: border-box;
+    transition: transform 0.15s ease, border-color 0.15s ease, box-shadow 0.15s ease, background-color 0.15s ease;
+    cursor: pointer;
+    pointer-events: auto;
+  }
+  .prop-hotbar-box:hover:not(.empty) {
+    border-color: rgba(0, 229, 255, 0.5);
+    background: rgba(0, 229, 255, 0.08);
+  }
+  .prop-hotbar-box.selected {
+    border-color: #00f0ff;
+    background: rgba(0, 200, 255, 0.24);
+    box-shadow: 0 0 14px rgba(0, 240, 255, 0.9), inset 0 0 8px rgba(0, 240, 255, 0.45);
+    transform: translateY(-4px) scale(1.08);
+  }
+  .prop-hotbar-box .slot-index {
+    position: absolute;
+    top: 1px;
+    left: 3px;
+    font-size: 9px;
+    font-weight: 700;
+    color: rgba(255, 255, 255, 0.4);
+    font-family: monospace;
+    pointer-events: none;
+    z-index: 2;
+  }
+  .prop-hotbar-box.selected .slot-index {
+    color: #00f0ff;
+    font-weight: 800;
+    text-shadow: 0 0 4px rgba(0, 240, 255, 0.8);
+  }
+  .prop-hotbar-box img {
+    width: 100%;
+    height: 100%;
+    object-fit: contain;
+    display: none;
+    pointer-events: none;
+    user-select: none;
+    -webkit-user-drag: none;
+    filter: drop-shadow(0 2px 4px rgba(0, 0, 0, 0.55));
+  }
+  .prop-hotbar-box.empty {
+    opacity: 0.25;
+    cursor: default;
+    border-color: rgba(255, 255, 255, 0.06);
+  }
+  #propHotbarContainer:not(.hidden) ~ #hint {
+    bottom: 86px !important;
+  }
+  @media (max-width: 800px) {
+    .prop-hotbar-box {
+      width: 36px;
+      height: 36px;
+      border-radius: 6px;
+    }
+    #propHotbarBoxes {
+      gap: 3px;
+    }
+    #propHotbarHeader {
+      font-size: 11px;
+      padding: 2px 8px;
+    }
+  }
+
   #leaderboard {
     position: fixed;
     top: 165px;
@@ -4689,9 +4855,38 @@
     </div>
   </div>
 
+  <!-- Prop Disguise Hotbar UI -->
+  <div id="propHotbarContainer" class="hidden">
+    <div id="propHotbarHeader">
+      <div id="propHotbarTitle">
+        <span class="hotbar-badge">PROP DISGUISE</span>
+        <span id="propHotbarName">—</span>
+      </div>
+      <div id="propHotbarHint" class="hotbar-control-hint">Tab: Select | Right-Click: Disguise | R: Normal Skin</div>
+      <div id="propHotbarPageLabel">1 / 1</div>
+    </div>
+    <div id="propHotbarBoxes">
+      <div class="prop-hotbar-box" data-slot="0"><span class="slot-index">1</span><img alt="" draggable="false" /></div>
+      <div class="prop-hotbar-box" data-slot="1"><span class="slot-index">2</span><img alt="" draggable="false" /></div>
+      <div class="prop-hotbar-box" data-slot="2"><span class="slot-index">3</span><img alt="" draggable="false" /></div>
+      <div class="prop-hotbar-box" data-slot="3"><span class="slot-index">4</span><img alt="" draggable="false" /></div>
+      <div class="prop-hotbar-box" data-slot="4"><span class="slot-index">5</span><img alt="" draggable="false" /></div>
+      <div class="prop-hotbar-box" data-slot="5"><span class="slot-index">6</span><img alt="" draggable="false" /></div>
+      <div class="prop-hotbar-box" data-slot="6"><span class="slot-index">7</span><img alt="" draggable="false" /></div>
+      <div class="prop-hotbar-box" data-slot="7"><span class="slot-index">8</span><img alt="" draggable="false" /></div>
+      <div class="prop-hotbar-box" data-slot="8"><span class="slot-index">9</span><img alt="" draggable="false" /></div>
+      <div class="prop-hotbar-box" data-slot="9"><span class="slot-index">10</span><img alt="" draggable="false" /></div>
+      <div class="prop-hotbar-box" data-slot="10"><span class="slot-index">11</span><img alt="" draggable="false" /></div>
+      <div class="prop-hotbar-box" data-slot="11"><span class="slot-index">12</span><img alt="" draggable="false" /></div>
+      <div class="prop-hotbar-box" data-slot="12"><span class="slot-index">13</span><img alt="" draggable="false" /></div>
+      <div class="prop-hotbar-box" data-slot="13"><span class="slot-index">14</span><img alt="" draggable="false" /></div>
+      <div class="prop-hotbar-box" data-slot="14"><span class="slot-index">15</span><img alt="" draggable="false" /></div>
+    </div>
+  </div>
+
   <div id="hint" class="hidden">
     WASD move &nbsp;|&nbsp; Space jump &nbsp;|&nbsp; C / Ctrl crouch &nbsp;|&nbsp; Mouse look &nbsp;|&nbsp;
-    E disguise/unhide &nbsp;|&nbsp; H heal &nbsp;|&nbsp; 1 / 2 weapons &nbsp;|&nbsp; R reload &nbsp;|&nbsp;
+    Tab select disguise &nbsp;|&nbsp; E disguise/unhide &nbsp;|&nbsp; H heal &nbsp;|&nbsp; 1 / 2 weapons &nbsp;|&nbsp; R reload &nbsp;|&nbsp;
     Click shoot (Hunter) / Click slash undisguised (Prop) &nbsp;|&nbsp; Right-click aim (Hunter)
   </div>
 

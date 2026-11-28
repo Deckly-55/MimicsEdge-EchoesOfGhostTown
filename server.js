@@ -798,6 +798,97 @@ const ZONE_DEFINITIONS = {
 const ZONES = Object.values(ZONE_DEFINITIONS);
 function zoneForPoint(x, z) { return ZONES.find(zone => x >= zone.minX && x <= zone.maxX && z >= zone.minZ && z <= zone.maxZ) || ZONE_DEFINITIONS.oldCityCenter; }
 
+// --- Map-wise Prop Disguise Configuration and Scanning Foundation ---
+const MAP_DISGUISE_PROPS = {
+  'Old City Center': [
+    "Barrel1", "Barrel2", "Barrel3", "Crate Lettuce", "Crate of Carrots", "Crate of Onions",
+    "Crate of Potatoes", "Crate of Tomatoes", "Wooden Pallet", "1Fence", "1Grass", "1grassmix",
+    "2Grass", "3Grass", "4Grass", "Bench1", "Bench2", "Broken_Cart", "cart", "Crate",
+    "Pallet_Broken", "Path_Straight", "Rock_Path_Round_Wide", "Rock_Path_Square_Wide",
+    "Small_table", "Stone_Walkway", "Table", "Tree_branches", "Wood_Log", "TreeStump"
+  ]
+};
+MAP_DISGUISE_PROPS['oldCityCenter'] = MAP_DISGUISE_PROPS['Old City Center'];
+MAP_DISGUISE_PROPS['The Old City Center'] = MAP_DISGUISE_PROPS['Old City Center'];
+
+const RESOLVED_MAP_DISGUISE_PROPS = {};
+
+function scanPublicGlbDirectory(publicDir = path.join(__dirname, 'public')) {
+  const glbFiles = new Map();
+  function walk(currentDir) {
+    if (!fs.existsSync(currentDir)) return;
+    let entries;
+    try {
+      entries = fs.readdirSync(currentDir, { withFileTypes: true });
+    } catch (err) {
+      console.error(`[PropDisguise] Failed to read directory ${currentDir}:`, err.message);
+      return;
+    }
+    for (const entry of entries) {
+      const fullPath = path.join(currentDir, entry.name);
+      if (entry.isDirectory()) {
+        walk(fullPath);
+      } else if (entry.isFile() && entry.name.toLowerCase().endsWith('.glb')) {
+        const baseName = path.basename(entry.name, path.extname(entry.name)).toLowerCase();
+        const relPath = path.relative(publicDir, fullPath).split(path.sep).join('/');
+        if (!glbFiles.has(baseName) || !relPath.includes('/')) {
+          glbFiles.set(baseName, relPath);
+        }
+      }
+    }
+  }
+  walk(publicDir);
+  return glbFiles;
+}
+
+function initMapDisguiseProps() {
+  const glbFiles = scanPublicGlbDirectory();
+  console.log(`[PropDisguise] Scanned public/ directory, indexed ${glbFiles.size} unique .glb models.`);
+
+  for (const [mapKey, propList] of Object.entries(MAP_DISGUISE_PROPS)) {
+    if (RESOLVED_MAP_DISGUISE_PROPS[mapKey]) continue;
+    const resolved = [];
+    const missing = [];
+
+    for (const propName of propList) {
+      const lower = propName.toLowerCase();
+      if (glbFiles.has(lower)) {
+        resolved.push({
+          name: propName,
+          modelPath: glbFiles.get(lower)
+        });
+      } else {
+        missing.push(propName);
+      }
+    }
+
+    if (missing.length > 0) {
+      console.warn(`[PropDisguise] WARNING: Could not find matching .glb file for prop(s) on map "${mapKey}": ${missing.join(', ')}`);
+    }
+
+    RESOLVED_MAP_DISGUISE_PROPS[mapKey] = resolved;
+  }
+
+  if (RESOLVED_MAP_DISGUISE_PROPS['Old City Center']) {
+    RESOLVED_MAP_DISGUISE_PROPS['oldCityCenter'] = RESOLVED_MAP_DISGUISE_PROPS['Old City Center'];
+    RESOLVED_MAP_DISGUISE_PROPS['The Old City Center'] = RESOLVED_MAP_DISGUISE_PROPS['Old City Center'];
+  }
+  console.log(`[PropDisguise] Initialized map disguise props. "Old City Center" has ${RESOLVED_MAP_DISGUISE_PROPS['Old City Center']?.length || 0} active props.`);
+}
+
+initMapDisguiseProps();
+
+function getDisguisePropsForMap(mapOrZoneId) {
+  if (!mapOrZoneId) return RESOLVED_MAP_DISGUISE_PROPS['Old City Center'] || [];
+  if (typeof mapOrZoneId === 'object') {
+    return RESOLVED_MAP_DISGUISE_PROPS[mapOrZoneId.id] ||
+           RESOLVED_MAP_DISGUISE_PROPS[mapOrZoneId.name] ||
+           RESOLVED_MAP_DISGUISE_PROPS['Old City Center'] || [];
+  }
+  return RESOLVED_MAP_DISGUISE_PROPS[mapOrZoneId] ||
+         RESOLVED_MAP_DISGUISE_PROPS['Old City Center'] || [];
+}
+
 const privateRooms = new Map();
 const roomStates = new Map();
 
@@ -874,7 +965,7 @@ function resetPlayerHealState(player) {
 }
 function movePlayerToLobby(player, index) {
   const spawn = lobbySpawn(index); player.x = spawn.x; player.z = spawn.z; player.y = PLAYER_EYE_LEVEL;
-  player.role = 'waiting'; player.alive = true; player.isProp = false; player.propId = null;
+  player.role = 'waiting'; player.alive = true; player.isProp = false; player.propId = null; player.disguise = null;
   player.health = PROP_MAX_HEALTH; player.hp = PROP_MAX_HEALTH; player.npcStrikes = 0; player.disguiseBrokenAt = 0;
   resetPlayerHealState(player);
 }
@@ -911,6 +1002,7 @@ function startRoom(roomName) {
     player.alive = true;
     player.isProp = false;
     player.propId = null;
+    player.disguise = null;
     player.health = player.role === 'hunter' ? HUNTER_MAX_HEALTH : PROP_MAX_HEALTH;
     player.hp = player.health;
     player.npcStrikes = 0;
@@ -930,9 +1022,12 @@ function startRoom(roomName) {
   rs.originalDuration = rs.timeLimit;
   rs.state = 'playing';
 
+  const disguiseProps = getDisguisePropsForMap(zone.id);
+
   io.to(roomName).emit('matchStarted', {
     players: getRoomPlayers(roomName),
     zone,
+    disguiseProps,
     timeLeft: rs.timeLeft,
     timeLimit: rs.timeLimit,
     originalDuration: rs.originalDuration,
@@ -940,6 +1035,7 @@ function startRoom(roomName) {
     hunterFogDistance: rs.hunterFogDistance || DEFAULT_HUNTER_FOG_DISTANCE,
     propFogDistance: rs.propFogDistance || DEFAULT_PROP_FOG_DISTANCE
   });
+  io.to(roomName).emit('disguiseProps', disguiseProps);
   io.to(roomName).emit('stateUpdate', buildStateUpdatePayload(roomName)); broadcastLeaderboard(roomName); broadcastTimeUpdate(roomName); sendRadarAfterStateChange();
 }
 
@@ -998,9 +1094,12 @@ function resetRoom(roomName) {
   rs.resetTimeout = null;
   rs.intermissionSeconds = INTERMISSION_SECONDS;
 
+  const disguiseProps = getDisguisePropsForMap(zone.id);
+
   io.to(roomName).emit('matchStarted', {
     players: getRoomPlayers(roomName),
     zone,
+    disguiseProps,
     timeLeft: rs.timeLeft,
     timeLimit: rs.timeLimit,
     originalDuration: rs.originalDuration,
@@ -1008,6 +1107,7 @@ function resetRoom(roomName) {
     hunterFogDistance: rs.hunterFogDistance || DEFAULT_HUNTER_FOG_DISTANCE,
     propFogDistance: rs.propFogDistance || DEFAULT_PROP_FOG_DISTANCE
   });
+  io.to(roomName).emit('disguiseProps', disguiseProps);
   io.to(roomName).emit('stateUpdate', buildStateUpdatePayload(roomName));
   broadcastLeaderboard(roomName);
   broadcastTimeUpdate(roomName);
@@ -1100,6 +1200,9 @@ function publicPlayerPayload(player, id) {
   packet.propType = player.propId || player.propType || null;
   packet.propId = player.propId || null;
   packet.isProp = !!player.isProp;
+  packet.disguise = player.disguise || null;
+  packet.currentDisguiseName = (player.disguise && player.disguise.propName) ? player.disguise.propName : (player.currentDisguiseName || null);
+  packet.disguiseLoadToken = player.disguiseLoadToken || 0;
   packet.equippedWeapon = (packet.loadout && (packet.loadout.primaryGun || packet.loadout.equippedWeapon)) || 'standardGun';
   packet.alive = player.alive !== false;
   packet.isMoving = !!player.isMoving;
@@ -2084,6 +2187,9 @@ io.on('connection', (socket) => {
       role: playerRole,
       isProp: false,
       propId: null,
+      disguise: null,
+      currentDisguiseName: null,
+      disguiseLoadToken: 0,
       alive: true,
       score: 0,
       health: playerHealth,
@@ -2130,12 +2236,15 @@ io.on('connection', (socket) => {
 
     socket.join(roomName);
 
+    const disguiseProps = getDisguisePropsForMap(zone.id);
+
     socket.emit('init', {
       id: socket.id,
       players: getRoomPlayers(roomName),
       npcs: serializeNPCs(),
       lootDrops,
       props: getPropsForZone(zone.id),
+      disguiseProps,
       map,
       world: { width: WORLD_WIDTH, height: WORLD_HEIGHT, zones: ZONES },
       zone,
@@ -2154,6 +2263,7 @@ io.on('connection', (socket) => {
       hunterFogDistance: roomState.hunterFogDistance || DEFAULT_HUNTER_FOG_DISTANCE,
       propFogDistance: roomState.propFogDistance || DEFAULT_PROP_FOG_DISTANCE
     });
+    socket.emit('disguiseProps', disguiseProps);
 
     socket.emit('timeUpdate', {
       timeLeft: roomState.timeLeft,
@@ -2207,6 +2317,9 @@ io.on('connection', (socket) => {
     if (typeof data.y === 'number' && Number.isFinite(data.y)) {
       player.y = Math.max(0, Math.min(MAX_PLAYER_HEIGHT, data.y));
     }
+    if (typeof data.groundY === 'number' && Number.isFinite(data.groundY)) {
+      player.groundY = Math.max(0, Math.min(MAX_PLAYER_HEIGHT, data.groundY));
+    }
 
     const rot = (typeof data.rotation === 'number') ? data.rotation : ((typeof data.yaw === 'number') ? data.yaw : (player.rotation || 0));
     player.rotation = rot;
@@ -2226,6 +2339,7 @@ io.on('connection', (socket) => {
       role: player.role,
       isProp: !!player.isProp,
       propType: player.propId || null,
+      disguise: player.disguise || null,
       equippedSkin: safeEquippedSkinId(player),
       skinId: safeEquippedSkinId(player),
       equippedWeapon: (player.loadout && (player.loadout.primaryGun || player.loadout.equippedWeapon)) || 'standardGun',
@@ -2262,6 +2376,75 @@ io.on('connection', (socket) => {
       isProp: !!player.isProp,
       propId: player.propId || null,
       propType: player.propId || null
+    });
+    io.to(player.roomName).emit('stateUpdate', buildStateUpdatePayload(player.roomName));
+    sendRadarAfterStateChange();
+  });
+
+  socket.on('propDisguise', (data) => {
+    const player = players[socket.id];
+    if (!player || !player.alive || player.role !== 'prop') return;
+    const rs = getRoomState(player.roomName);
+    if (!rs || rs.state !== 'playing') return;
+
+    if (!data || data === null || typeof data !== 'object' || data.propName === null || data.propName === undefined || !String(data.propName).trim()) {
+      player.disguise = null;
+      player.currentDisguiseName = null;
+      player.disguiseLoadToken = (player.disguiseLoadToken || 0) + 1;
+      player.isProp = false;
+      player.propId = null;
+      io.to(player.roomName).emit('playerDisguised', {
+        id: socket.id,
+        disguise: null,
+        isProp: false,
+        propId: null,
+        propType: null
+      });
+      io.to(player.roomName).emit('stateUpdate', buildStateUpdatePayload(player.roomName));
+      sendRadarAfterStateChange();
+      return;
+    }
+
+    const propName = String(data.propName).trim();
+    const zone = ZONE_DEFINITIONS[player.zoneId] || (rs && ZONE_DEFINITIONS[rs.zoneId]) || ZONE_DEFINITIONS.oldCityCenter;
+    const allowedList = getDisguisePropsForMap(zone.id);
+    const matched = allowedList.find((p) => p.name.toLowerCase() === propName.toLowerCase());
+    if (!matched) {
+      console.warn(`[PropDisguise] Rejected disguise request for "${propName}": not in map disguise list for zone "${zone.id}".`);
+      return;
+    }
+
+    const MIN_HITBOX_DIM = 0.5;
+    const MAX_HITBOX_DIM = 25.0;
+    const rawHitbox = (data.hitbox && typeof data.hitbox === 'object') ? data.hitbox : {};
+    function clampHitboxDim(val, fallback = 1.0) {
+      const num = (typeof val === 'number' && Number.isFinite(val)) ? val : fallback;
+      return Math.max(MIN_HITBOX_DIM, Math.min(MAX_HITBOX_DIM, Math.round(num * 100) / 100));
+    }
+
+    const hitbox = {
+      width: clampHitboxDim(rawHitbox.width, 1.0),
+      height: clampHitboxDim(rawHitbox.height, 1.0),
+      depth: clampHitboxDim(rawHitbox.depth, 1.0)
+    };
+
+    player.disguise = {
+      propName: matched.name,
+      modelPath: matched.modelPath,
+      hitbox
+    };
+    player.currentDisguiseName = matched.name;
+    player.disguiseLoadToken = (player.disguiseLoadToken || 0) + 1;
+    player.isProp = true;
+    player.propId = matched.name;
+    player.disguiseBrokenAt = 0;
+
+    io.to(player.roomName).emit('playerDisguised', {
+      id: socket.id,
+      disguise: player.disguise,
+      isProp: true,
+      propId: matched.name,
+      propType: matched.name
     });
     io.to(player.roomName).emit('stateUpdate', buildStateUpdatePayload(player.roomName));
     sendRadarAfterStateChange();
@@ -2367,7 +2550,7 @@ io.on('connection', (socket) => {
         target.health = target.role === 'hunter' ? HUNTER_MAX_HEALTH : PROP_MAX_HEALTH;
       }
 
-      const wasDisguised = !!target.isProp;
+      const wasDisguised = !!target.isProp || Boolean(target.disguise);
       target.health -= MELEE_DAMAGE;
       target.hp = target.health;
       target.lastDamagedAt = Date.now();
@@ -2386,8 +2569,20 @@ io.on('connection', (socket) => {
         target.alive = false;
         target.isProp = false;
         target.propId = null;
+        target.disguise = null;
+        target.currentDisguiseName = null;
         resetPlayerHealState(target);
         killedSomething = true;
+
+        if (wasDisguised && attacker.role === 'hunter') {
+          io.to(attacker.roomName).emit('playerDisguised', {
+            id: target.id || id,
+            disguise: null,
+            isProp: false,
+            propId: null,
+            propType: null
+          });
+        }
 
         attacker.score = (attacker.score || 0) + HUNTER_KILL_SCORE;
         attacker.coins = (attacker.coins || 0) + HUNTER_KILL_COINS;
@@ -2404,8 +2599,17 @@ io.on('connection', (socket) => {
         if (wasDisguised && attacker.role === 'hunter') {
           target.isProp = false;
           target.propId = null;
+          target.disguise = null;
+          target.currentDisguiseName = null;
           target.disguiseBrokenAt = Date.now();
           io.to(id).emit('disguiseBroken', { health: target.health });
+          io.to(attacker.roomName).emit('playerDisguised', {
+            id: target.id || id,
+            disguise: null,
+            isProp: false,
+            propId: null,
+            propType: null
+          });
         }
         io.to(id).emit('hit', { health: target.health, wasMelee: true, disguiseBroken: wasDisguised && attacker.role === 'hunter' });
         io.to(id).emit('meleeDamaged');
@@ -2510,6 +2714,7 @@ io.on('connection', (socket) => {
     player.alive = true;
     player.isProp = false;
     player.propId = null;
+    player.disguise = null;
     player.health = PROP_MAX_HEALTH;
     player.hp = PROP_MAX_HEALTH;
     player.npcStrikes = 0;
@@ -2574,14 +2779,18 @@ io.on('connection', (socket) => {
       }
     }
 
+    const disguiseProps = getDisguisePropsForMap(zone.id);
+
     io.to(roomName).emit('roomSettingsChanged', {
       zoneId: zone.id,
       zone,
+      disguiseProps,
       timeLimit,
       timeLeft: rs.timeLeft,
       hunterFogDistance: rs.hunterFogDistance,
       propFogDistance: rs.propFogDistance
     });
+    io.to(roomName).emit('disguiseProps', disguiseProps);
     broadcastTimeUpdate(roomName);
   });
 
@@ -3204,15 +3413,129 @@ function hitscanGhoulHit(x, y, z) {
   return null;
 }
 
-// Player hitbox: sphere/capsule around the body centre (eye height - 4),
-// same volume the old bullet simulation used so nothing feels like it used to
-// hit that now doesn't.
-function hitscanPlayerHit(x, y, z, shooterId, roomName, victimRole) {
+function segmentIntersectsAABB(p0, p1, minX, maxX, minY, maxY, minZ, maxZ) {
+  if (p1.x >= minX && p1.x <= maxX && p1.y >= minY && p1.y <= maxY && p1.z >= minZ && p1.z <= maxZ) return true;
+  if (p0.x >= minX && p0.x <= maxX && p0.y >= minY && p0.y <= maxY && p0.z >= minZ && p0.z <= maxZ) return true;
+
+  const dx = p1.x - p0.x;
+  const dy = p1.y - p0.y;
+  const dz = p1.z - p0.z;
+
+  let tmin = 0.0;
+  let tmax = 1.0;
+
+  if (Math.abs(dx) > 1e-7) {
+    let t1 = (minX - p0.x) / dx;
+    let t2 = (maxX - p0.x) / dx;
+    if (t1 > t2) { const tmp = t1; t1 = t2; t2 = tmp; }
+    tmin = Math.max(tmin, t1);
+    tmax = Math.min(tmax, t2);
+    if (tmin > tmax) return false;
+  } else if (p0.x < minX || p0.x > maxX) {
+    return false;
+  }
+
+  if (Math.abs(dy) > 1e-7) {
+    let t1 = (minY - p0.y) / dy;
+    let t2 = (maxY - p0.y) / dy;
+    if (t1 > t2) { const tmp = t1; t1 = t2; t2 = tmp; }
+    tmin = Math.max(tmin, t1);
+    tmax = Math.min(tmax, t2);
+    if (tmin > tmax) return false;
+  } else if (p0.y < minY || p0.y > maxY) {
+    return false;
+  }
+
+  if (Math.abs(dz) > 1e-7) {
+    let t1 = (minZ - p0.z) / dz;
+    let t2 = (maxZ - p0.z) / dz;
+    if (t1 > t2) { const tmp = t1; t1 = t2; t2 = tmp; }
+    tmin = Math.max(tmin, t1);
+    tmax = Math.min(tmax, t2);
+    if (tmin > tmax) return false;
+  } else if (p0.z < minZ || p0.z > maxZ) {
+    return false;
+  }
+
+  return tmin <= tmax && tmax >= 0 && tmin <= 1;
+}
+
+// Player hitbox:
+// - If disguised: strictly against targetPlayer.disguise.hitbox (width, height, depth)
+//   anchored at the player's ground Y position. Shots in empty air above/beside miss.
+// - If not disguised: sphere/capsule around humanoid body centre (eye height - 4).
+function hitscanPlayerHit(x, y, z, shooterId, roomName, victimRole, prevX, prevY, prevZ) {
+  const p0 = {
+    x: typeof prevX === 'number' ? prevX : x,
+    y: typeof prevY === 'number' ? prevY : y,
+    z: typeof prevZ === 'number' ? prevZ : z
+  };
+  const p1 = { x, y, z };
+
   for (const [id, target] of Object.entries(players)) {
     if (id === shooterId || !target.alive) continue;
     if (target.roomName !== roomName) continue;
     if (target.role !== victimRole) continue;
 
+    // Disguised Prop check
+    if (target.disguise && typeof target.disguise === 'object' && target.disguise.hitbox) {
+      const hb = target.disguise.hitbox;
+      const width = (typeof hb.width === 'number' && Number.isFinite(hb.width)) ? hb.width : 1.0;
+      const height = (typeof hb.height === 'number' && Number.isFinite(hb.height)) ? hb.height : 1.0;
+      const depth = (typeof hb.depth === 'number' && Number.isFinite(hb.depth)) ? hb.depth : 1.0;
+
+      const eyeH = Math.max(2.0, Math.min(PLAYER_EYE_LEVEL, height * 0.85));
+      let groundY = 0;
+      if (typeof target.groundY === 'number' && Number.isFinite(target.groundY)) {
+        groundY = target.groundY;
+      } else if (typeof target.y === 'number' && Number.isFinite(target.y)) {
+        groundY = target.y >= eyeH ? target.y - eyeH : target.y;
+      }
+
+      const halfW = width / 2;
+      const halfD = depth / 2;
+      const yaw = (typeof target.yaw === 'number') ? target.yaw : ((typeof target.rotation === 'number') ? target.rotation : 0);
+      let hitBox = false;
+
+      if (Math.abs(yaw) > 0.0001) {
+        const cos = Math.cos(-yaw);
+        const sin = Math.sin(-yaw);
+
+        const dx0 = p0.x - target.x;
+        const dz0 = p0.z - target.z;
+        const lx0 = dx0 * cos - dz0 * sin;
+        const lz0 = dx0 * sin + dz0 * cos;
+
+        const dx1 = p1.x - target.x;
+        const dz1 = p1.z - target.z;
+        const lx1 = dx1 * cos - dz1 * sin;
+        const lz1 = dx1 * sin + dz1 * cos;
+
+        hitBox = segmentIntersectsAABB(
+          { x: lx0, y: p0.y, z: lz0 },
+          { x: lx1, y: p1.y, z: lz1 },
+          -halfW, halfW,
+          groundY, groundY + height,
+          -halfD, halfD
+        );
+      } else {
+        hitBox = segmentIntersectsAABB(
+          p0,
+          p1,
+          target.x - halfW, target.x + halfW,
+          groundY, groundY + height,
+          target.z - halfD, target.z + halfD
+        );
+      }
+
+      if (hitBox) {
+        return id;
+      }
+      // Shots passing through empty air above/beside disguised prop must NEVER hit the hidden humanoid hitbox
+      continue;
+    }
+
+    // Undisguised: Fall back to normal humanoid hitbox
     const playerY = typeof target.y === 'number' ? target.y : PLAYER_EYE_LEVEL;
     const bodyY = playerY - 4;
     const dx = x - target.x;
@@ -3259,7 +3582,7 @@ function castHitscanRay(shooterId, origin, dir, roomName, victimRole, isKnife) {
       return { type: 'npc', npcId: ghoul.npcId, npc: ghoul.npc, point: { x, y, z } };
     }
 
-    const victimId = hitscanPlayerHit(x, y, z, shooterId, roomName, victimRole);
+    const victimId = hitscanPlayerHit(x, y, z, shooterId, roomName, victimRole, prevX, prevY, prevZ);
     if (victimId) {
       return { type: 'player', victimId, point: { x, y, z } };
     }
@@ -3318,6 +3641,25 @@ function applyHitscanHit(hit, ctx) {
     }
   }
 
+  const wasDisguised = victim.isProp || Boolean(victim.disguise);
+
+  if (wasDisguised) {
+    victim.isProp = false;
+    victim.propId = null;
+    victim.disguise = null;
+    victim.currentDisguiseName = null;
+    victim.disguiseBrokenAt = Date.now();
+
+    io.to(hit.victimId).emit('disguiseBroken', { health: victim.health });
+    io.to(victim.roomName).emit('playerDisguised', {
+      id: victim.id || hit.victimId,
+      disguise: null,
+      isProp: false,
+      propId: null,
+      propType: null
+    });
+  }
+
   if (ctx.isKnife) {
     io.to(hit.victimId).emit('hit', { health: Math.max(0, victim.health) });
 
@@ -3327,6 +3669,8 @@ function applyHitscanHit(hit, ctx) {
       victim.alive = false;
       victim.isProp = false;
       victim.propId = null;
+      victim.disguise = null;
+      victim.currentDisguiseName = null;
       victim.isPropHealing = false;
       victim.isPassiveHealing = false;
       victim.healCooldownUntil = 0;
@@ -3351,20 +3695,12 @@ function applyHitscanHit(hit, ctx) {
     return;
   }
 
-  const wasDisguised = victim.isProp;
-
-  if (wasDisguised) {
-    victim.isProp = false;
-    victim.propId = null;
-    victim.disguiseBrokenAt = Date.now();
-
-    io.to(hit.victimId).emit('disguiseBroken', { health: victim.health });
-  }
-
   if (victim.health <= 0) {
     victim.alive = false;
     victim.isProp = false;
     victim.propId = null;
+    victim.disguise = null;
+    victim.currentDisguiseName = null;
     victim.health = 0;
     victim.hp = 0;
     victim.isPropHealing = false;
@@ -3745,4 +4081,20 @@ async function startServer() {
   });
 }
 
-startServer();
+if (require.main === module) {
+  startServer();
+}
+
+if (typeof module !== 'undefined' && module.exports) {
+  module.exports = {
+    app,
+    server,
+    io,
+    startServer,
+    MAP_DISGUISE_PROPS,
+    RESOLVED_MAP_DISGUISE_PROPS,
+    getDisguisePropsForMap,
+    scanPublicGlbDirectory,
+    initMapDisguiseProps
+  };
+}

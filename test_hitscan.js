@@ -210,5 +210,120 @@ const close = (a, b, eps = 0.0001) => Math.abs(a - b) <= eps;
   t('guard: skips dead + other-room players', hit.type === 'faded' || hit.type === 'out' || hit.type === 'wall', hit);
 }
 
+// 11) Disguised prop hitbox validation: low prop (1Grass)
+{
+  players = {
+    shooterA: { roomName: 'g', role: 'hunter', alive: true, x: 1500, y: 12, z: 1500 },
+    victimGrass: {
+      roomName: 'g',
+      role: 'prop',
+      alive: true,
+      x: 1700,
+      y: 12,
+      groundY: 0,
+      z: 1500,
+      health: 100,
+      isProp: true,
+      propId: '1Grass',
+      disguise: {
+        propName: '1Grass',
+        hitbox: { width: 1.0, height: 0.8, depth: 1.0 }
+      }
+    }
+  };
+
+  // Shot 1: Eye-level horizontal shot at y = 12 (passes in empty air above the 0.8-unit grass)
+  const eyeDir = normalizeAimVector({ dx: 1, dy: 0, dz: 0 });
+  const eyeHit = castHitscanRay('shooterA', { x: 1500, y: 12, z: 1500 }, eyeDir, 'g', 'prop', false);
+  t('disguise 1Grass: eye-level shot above low prop MISSES (empty air)', eyeHit.type !== 'player', eyeHit);
+
+  // Shot 2: Aimed directly down at ground grass from (1500, 12, 1500) toward (1700, 0.4, 1500)
+  const lowDir = normalizeAimVector({ dx: 200, dy: -11.6, dz: 0 });
+  const lowHit = castHitscanRay('shooterA', { x: 1500, y: 12, z: 1500 }, lowDir, 'g', 'prop', false);
+  t('disguise 1Grass: direct shot hitting prop bounds CONNECTS', lowHit.type === 'player' && lowHit.victimId === 'victimGrass', lowHit);
+
+  // Shot 3: Shot passing beside the grass laterally (offset z = 1505, box half-depth = 0.5)
+  const sideDir = normalizeAimVector({ dx: 200, dy: -11.6, dz: 5 });
+  const sideHit = castHitscanRay('shooterA', { x: 1500, y: 12, z: 1500 }, sideDir, 'g', 'prop', false);
+  t('disguise 1Grass: shot passing beside prop MISSES (empty air)', sideHit.type !== 'player', sideHit);
+}
+
+// 12) Disguised prop hitbox validation: wide prop (Broken_Cart)
+{
+  players = {
+    shooterA: { roomName: 'g', role: 'hunter', alive: true, x: 1500, y: 12, z: 1500 },
+    victimCart: {
+      roomName: 'g',
+      role: 'prop',
+      alive: true,
+      x: 1700,
+      y: 12,
+      groundY: 0,
+      z: 1500,
+      health: 100,
+      isProp: true,
+      propId: 'Broken_Cart',
+      disguise: {
+        propName: 'Broken_Cart',
+        hitbox: { width: 18.0, height: 10.0, depth: 12.0 }
+      }
+    }
+  };
+
+  // Shot 1: Aimed into the cart at y = 5 (within groundY = 0 to 10)
+  const cartDir = normalizeAimVector({ dx: 200, dy: -7, dz: 0 });
+  const cartHit = castHitscanRay('shooterA', { x: 1500, y: 12, z: 1500 }, cartDir, 'g', 'prop', false);
+  t('disguise Broken_Cart: shot hitting wide prop body CONNECTS', cartHit.type === 'player' && cartHit.victimId === 'victimCart', cartHit);
+
+  // Shot 2: Aimed above the cart at y = 15
+  const aboveDir = normalizeAimVector({ dx: 200, dy: 3, dz: 0 });
+  const aboveHit = castHitscanRay('shooterA', { x: 1500, y: 12, z: 1500 }, aboveDir, 'g', 'prop', false);
+  t('disguise Broken_Cart: shot above cart height MISSES (empty air)', aboveHit.type !== 'player', aboveHit);
+
+  // Shot 3: Aimed beside the cart (lateral offset z = 1515, outside half-depth 6)
+  const wideBesideDir = normalizeAimVector({ dx: 200, dy: -7, dz: 15 });
+  const wideBesideHit = castHitscanRay('shooterA', { x: 1500, y: 12, z: 1500 }, wideBesideDir, 'g', 'prop', false);
+  t('disguise Broken_Cart: shot beside cart width/depth MISSES (empty air)', wideBesideHit.type !== 'player', wideBesideHit);
+}
+
+// 13) Disguise revert / null fallback: returns to normal humanoid hitbox
+{
+  players = {
+    shooterA: { roomName: 'g', role: 'hunter', alive: true, x: 1500, y: 12, z: 1500 },
+    victimReverted: {
+      roomName: 'g',
+      role: 'prop',
+      alive: true,
+      x: 1700,
+      y: 12,
+      groundY: 0,
+      z: 1500,
+      health: 100,
+      isProp: false,
+      propId: null,
+      disguise: null // reverted to normal skin
+    }
+  };
+
+  // Eye-level shot at y = 12 hits normal humanoid hitbox as before
+  const dir = normalizeAimVector({ dx: 1, dy: 0, dz: 0 });
+  const hit = castHitscanRay('shooterA', { x: 1500, y: 12, z: 1500 }, dir, 'g', 'prop', false);
+  t('disguise null fallback: eye-level shot hits normal humanoid hitbox', hit.type === 'player' && hit.victimId === 'victimReverted', hit);
+}
+
+// 14) Hitbox clamping validation (min 0.5 to max 25.0)
+{
+  const MIN_HITBOX_DIM = 0.5;
+  const MAX_HITBOX_DIM = 25.0;
+  function clampHitboxDim(val, fallback = 1.0) {
+    const num = (typeof val === 'number' && Number.isFinite(val)) ? val : fallback;
+    return Math.max(MIN_HITBOX_DIM, Math.min(MAX_HITBOX_DIM, Math.round(num * 100) / 100));
+  }
+  t('clamping: tiny dim 0.1 clamped to 0.5', clampHitboxDim(0.1) === 0.5);
+  t('clamping: realistic 1Grass dim 0.8 preserved', clampHitboxDim(0.8) === 0.8);
+  t('clamping: large dim 40.0 clamped to 25.0', clampHitboxDim(40.0) === 25.0);
+  t('clamping: realistic Broken_Cart dim 18.0 preserved', clampHitboxDim(18.0) === 18.0);
+}
+
 console.log(`\n${pass} passed, ${fail} failed`);
 process.exit(fail ? 1 : 0);

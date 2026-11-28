@@ -40,6 +40,10 @@ const BADGE_HEIGHT = CHARACTER_TARGET_HEIGHT * 1.12; // ~14.78 units cleanly abo
 
 const CROUCH_EYE_HEIGHT = PLAYER_EYE_HEIGHT / 2;
 const CROUCH_LERP_SPEED = 10;
+export let propTargetEyeHeight = STANDING_EYE_HEIGHT;
+export let currentPropEyeHeight = STANDING_EYE_HEIGHT;
+window.propTargetEyeHeight = propTargetEyeHeight;
+window.currentPropEyeHeight = currentPropEyeHeight;
 
 const HEAL_CHANNEL_MS = 5000;
 
@@ -112,6 +116,8 @@ function resetFloorTracking() {
   velocityY = 0;
   isGrounded = true;
   wasInAir = false; // A respawn/teleport is not a landing — prevents a false landing sound
+  propTargetEyeHeight = STANDING_EYE_HEIGHT;
+  currentPropEyeHeight = STANDING_EYE_HEIGHT;
 }
 
 let isCrouching = false;
@@ -140,6 +146,48 @@ let myRole = null;
 let amAlive = true;
 let hasJoined = false;
 let myHealth = 100;
+
+// Prop disguise hotbar state
+export let selectedDisguiseProp = null;
+window.selectedDisguiseProp = null;
+let currentDisguiseProps = [];
+let selectedDisguisePropIndex = -1;
+let currentDisguisePage = 0;
+const PROPS_PER_PAGE = 15;
+let lastPropHotbarActive = null;
+
+const DEFAULT_FALLBACK_DISGUISE_PROPS = [
+  { name: 'Barrel1', modelPath: 'Barrel1.glb' },
+  { name: 'Barrel2', modelPath: 'Barrel2.glb' },
+  { name: 'Barrel3', modelPath: 'Barrel3.glb' },
+  { name: 'Crate Lettuce', modelPath: 'Crate Lettuce.glb' },
+  { name: 'Crate of Carrots', modelPath: 'Crate of Carrots.glb' },
+  { name: 'Crate of Onions', modelPath: 'Crate of Onions.glb' },
+  { name: 'Crate of Potatoes', modelPath: 'Crate of Potatoes.glb' },
+  { name: 'Crate of Tomatoes', modelPath: 'Crate of Tomatoes.glb' },
+  { name: 'Wooden Pallet', modelPath: 'Wooden Pallet.glb' },
+  { name: '1Fence', modelPath: '1Fence.glb' },
+  { name: '1Grass', modelPath: '1Grass.glb' },
+  { name: '1grassmix', modelPath: '1grassmix.glb' },
+  { name: '2Grass', modelPath: '2Grass.glb' },
+  { name: '3Grass', modelPath: '3Grass.glb' },
+  { name: '4Grass', modelPath: '4Grass.glb' },
+  { name: 'Bench1', modelPath: 'Bench1.glb' },
+  { name: 'Bench2', modelPath: 'Bench2.glb' },
+  { name: 'Broken_Cart', modelPath: 'Broken_Cart.glb' },
+  { name: 'cart', modelPath: 'cart.glb' },
+  { name: 'Crate', modelPath: 'Crate.glb' },
+  { name: 'Pallet_Broken', modelPath: 'Pallet_Broken.glb' },
+  { name: 'Path_Straight', modelPath: 'Path_Straight.glb' },
+  { name: 'Rock_Path_Round_Wide', modelPath: 'Rock_Path_Round_Wide.glb' },
+  { name: 'Rock_Path_Square_Wide', modelPath: 'Rock_Path_Square_Wide.glb' },
+  { name: 'Small_table', modelPath: 'Small_table.glb' },
+  { name: 'Stone_Walkway', modelPath: 'Stone_Walkway.glb' },
+  { name: 'Table', modelPath: 'Table.glb' },
+  { name: 'Tree_branches', modelPath: 'Tree_branches.glb' },
+  { name: 'Wood_Log', modelPath: 'Wood_Log.glb' },
+  { name: 'TreeStump', modelPath: 'TreeStump.glb' }
+];
 
 const LOBBY_COMPUTER_X = 50000;
 const LOBBY_COMPUTER_Z = 50000;
@@ -1877,6 +1925,7 @@ function initThree() {
 
       // Refresh world matrices so getWorldPosition() returns final coordinates.
       myCustomMap.updateMatrixWorld(true);
+      inspectMapPropSizes(myCustomMap);
 
       const pos = new THREE.Vector3();
       let discovered = 0;
@@ -3179,11 +3228,672 @@ function createPropBoxMesh(player, skinId) {
   return mesh;
 }
 
+// ===========================
+// Prop Disguise & 3D Model Swapping System
+// ===========================
+const propDisguiseModelCache = new Map();
+const propDisguiseModelPromises = new Map();
+let propDisguiseGltfLoader = null;
+
+function getPropDisguiseGltfLoader() {
+  if (!propDisguiseGltfLoader) {
+    propDisguiseGltfLoader = new GLTFLoader();
+    try {
+      const dracoLoader = new DRACOLoader();
+      dracoLoader.setDecoderPath('https://www.gstatic.com/draco/versioned/decoders/1.5.6/');
+      propDisguiseGltfLoader.setDRACOLoader(dracoLoader);
+    } catch (e) {}
+  }
+  return propDisguiseGltfLoader;
+}
+
+function loadPropDisguiseModel(modelPath) {
+  if (!modelPath) return Promise.reject(new Error('No modelPath provided'));
+  if (propDisguiseModelCache.has(modelPath)) {
+    return Promise.resolve(propDisguiseModelCache.get(modelPath));
+  }
+  if (propDisguiseModelPromises.has(modelPath)) {
+    return propDisguiseModelPromises.get(modelPath);
+  }
+
+  const promise = new Promise((resolve, reject) => {
+    const loader = getPropDisguiseGltfLoader();
+    loader.load(
+      encodeURI(modelPath),
+      (gltf) => {
+        const scene = gltf.scene;
+        const badNodes = [];
+        scene.traverse((node) => {
+          if (node.isLight || node.isCamera) badNodes.push(node);
+          if (node.isMesh || node.isSkinnedMesh) {
+            node.castShadow = true;
+            node.receiveShadow = true;
+            node.frustumCulled = false;
+            if (node.material) {
+              const mats = Array.isArray(node.material) ? node.material : [node.material];
+              mats.forEach((m) => {
+                m.fog = true;
+                m.depthWrite = true;
+              });
+            }
+          }
+        });
+        badNodes.forEach((node) => node.parent && node.parent.remove(node));
+        propDisguiseModelCache.set(modelPath, scene);
+        resolve(scene);
+      },
+      undefined,
+      (err) => {
+        propDisguiseModelPromises.delete(modelPath);
+        reject(err);
+      }
+    );
+  });
+
+  propDisguiseModelPromises.set(modelPath, promise);
+  return promise;
+}
+
+// --- Map Prop Size Inspection & Proportional Scaling ---
+const mapPropSizes = new Map();
+
+export function inspectMapPropSizes(mapScene) {
+  if (!mapScene) return;
+  const tempBox = new THREE.Box3();
+  const tempSize = new THREE.Vector3();
+
+  const patterns = [
+    { key: '1grass', pattern: /^1grass(?![a-z]*set)/i },
+    { key: '2grass', pattern: /^2grass(?![a-z]*set)/i },
+    { key: '3grass', pattern: /^3grass(?![a-z]*set)/i },
+    { key: '4grass', pattern: /^4grass(?![a-z]*set)/i },
+    { key: '1grassmix', pattern: /1grassmix/i },
+    { key: '1fence', pattern: /1fence/i },
+    { key: 'bench1', pattern: /bench1/i },
+    { key: 'bench2', pattern: /bench2/i },
+    { key: 'broken_cart', pattern: /broken_cart/i },
+    { key: 'cart', pattern: /(?<![a-z])cart(?![a-z]*set)/i },
+    { key: 'small_table', pattern: /small_table|table_small/i },
+    { key: 'table', pattern: /(?<!small_)table(?!_small)/i },
+    { key: 'crate_of_carrots', pattern: /crate.*carrot/i },
+    { key: 'crate_of_onions', pattern: /crate.*onion/i },
+    { key: 'crate_of_potatoes', pattern: /crate.*potato/i },
+    { key: 'crate_of_tomatoes', pattern: /crate.*tomato/i },
+    { key: 'crate lettuce', pattern: /crate.*lettuce/i },
+    { key: 'crate', pattern: /(?<![a-z])crate(?![a-z])/i },
+    { key: 'barrel1', pattern: /barrel1/i },
+    { key: 'barrel2', pattern: /barrel2/i },
+    { key: 'barrel3', pattern: /barrel3/i },
+    { key: 'barrel', pattern: /barrel/i },
+    { key: 'wooden pallet', pattern: /wooden_pallet|wooden pallet/i },
+    { key: 'pallet_broken', pattern: /pallet_broken|broken_pallet/i },
+    { key: 'pallet', pattern: /pallet/i },
+    { key: 'path_straight', pattern: /straight_path|path_straight/i },
+    { key: 'rock_path_round_wide', pattern: /rock_path_round_wide/i },
+    { key: 'rock_path_square_wide', pattern: /rock_path_square_wide/i },
+    { key: 'stone_walkway', pattern: /stone_walkway|walkway/i },
+    { key: 'wood_log', pattern: /wood_log|log/i },
+    { key: 'treestump', pattern: /treestump|stump/i },
+    { key: 'tree_branches', pattern: /tree_branches/i }
+  ];
+
+  mapScene.traverse((node) => {
+    if (!node.name || (!node.isMesh && node.children.length > 3)) return;
+    const name = node.name.toLowerCase();
+    if (name.includes('pack') || name.includes('set') || name.includes('group')) return;
+
+    for (const p of patterns) {
+      if (p.pattern.test(name)) {
+        if (!mapPropSizes.has(p.key)) {
+          tempBox.setFromObject(node);
+          tempBox.getSize(tempSize);
+          if (tempSize.x > 0.1 && tempSize.y > 0.1 && tempSize.z > 0.1 && tempSize.y < 25 && Math.max(tempSize.x, tempSize.z) < 25) {
+            mapPropSizes.set(p.key, tempSize.clone());
+          }
+        }
+      }
+    }
+  });
+  console.log(`[PropDisguise] Discovered ${mapPropSizes.size} prop size template(s) in oldCityCenterMap.glb`);
+}
+window.inspectMapPropSizes = inspectMapPropSizes;
+
+// Hard per-category sanity clamps so no prop can ever become giant
+export function getCategorySanityClamp(propName) {
+  const clean = String(propName || '').trim().toLowerCase().replace(/[_-]/g, ' ');
+
+  // Category A: Small ground props like grass, logs, rocks, paths (max height 2.5-4.5 units)
+  if (
+    clean.includes('grass') ||
+    clean.includes('log') ||
+    clean.includes('path') ||
+    clean.includes('walkway') ||
+    clean.includes('rock') ||
+    clean.includes('leaf')
+  ) {
+    return {
+      category: 'ground',
+      minHeight: 0.2,
+      maxHeight: 4.5,
+      maxDim: 7.5,
+      isFlat: clean.includes('path') || clean.includes('walkway') || clean.includes('leaf')
+    };
+  }
+
+  // Category B: Crates, barrels, pallets, small tables (max height 4.5-7.5 units)
+  if (
+    clean.includes('crate') ||
+    clean.includes('barrel') ||
+    clean.includes('pallet') ||
+    clean.includes('small table') ||
+    clean.includes('small_table')
+  ) {
+    return {
+      category: 'crate_barrel_pallet',
+      minHeight: 1.0,
+      maxHeight: 7.5,
+      maxDim: 8.0,
+      isFlat: clean.includes('pallet')
+    };
+  }
+
+  // Category C: Benches, tables, fences, carts, tree stumps/branches (max height 6.0-12.0 units)
+  return {
+    category: 'large_prop',
+    minHeight: 2.5,
+    maxHeight: 12.0,
+    maxDim: 16.0,
+    isFlat: false
+  };
+}
+
+// Calibrated map-proportional target dimensions (relative to the 13.2-unit tall player)
+// All 30 props in Old City Center calibrated realistically
+const DEFAULT_PROP_TARGET_SIZES = {
+  // Small ground props (Category A: max height 2.5 - 4.5 units)
+  '1grass':                 new THREE.Vector3(4.5, 3.5, 3.0),
+  '1grassmix':              new THREE.Vector3(3.0, 2.8, 2.5),
+  '2grass':                 new THREE.Vector3(3.5, 3.0, 3.0),
+  '3grass':                 new THREE.Vector3(3.5, 3.2, 3.0),
+  '4grass':                 new THREE.Vector3(3.5, 3.0, 3.0),
+  '1leaf':                  new THREE.Vector3(1.5, 0.4, 1.5),
+  'wood_log':               new THREE.Vector3(4.0, 2.2, 2.0),
+  'path_straight':          new THREE.Vector3(6.0, 0.6, 6.0),
+  'rock_path_round_wide':   new THREE.Vector3(6.5, 0.6, 6.5),
+  'rock_path_square_wide':  new THREE.Vector3(6.5, 0.6, 6.5),
+  'stone_walkway':          new THREE.Vector3(6.0, 0.6, 6.0),
+
+  // Crates, barrels, pallets, small tables (Category B: max height 4.5 - 7.5 units)
+  'barrel1':                new THREE.Vector3(3.8, 5.2, 3.8),
+  'barrel2':                new THREE.Vector3(3.8, 5.2, 3.8),
+  'barrel3':                new THREE.Vector3(3.8, 5.2, 3.8),
+  'crate':                  new THREE.Vector3(4.0, 4.0, 4.0),
+  'crate lettuce':          new THREE.Vector3(4.5, 3.0, 4.5),
+  'crate of carrots':       new THREE.Vector3(5.0, 2.4, 5.0),
+  'crate of onions':        new THREE.Vector3(5.0, 2.4, 5.0),
+  'crate of potatoes':      new THREE.Vector3(5.0, 2.6, 5.0),
+  'crate of tomatoes':      new THREE.Vector3(5.0, 2.4, 5.0),
+  'wooden pallet':          new THREE.Vector3(6.5, 1.5, 6.5),
+  'pallet_broken':          new THREE.Vector3(6.5, 1.5, 6.5),
+  'small_table':            new THREE.Vector3(5.0, 6.2, 4.0),
+
+  // Benches, tables, fences, carts, tree stumps/branches (Category C: max height 6.0 - 12.0 units)
+  'bench1':                 new THREE.Vector3(14.0, 5.6, 4.6),
+  'bench2':                 new THREE.Vector3(14.0, 5.6, 4.6),
+  'table':                  new THREE.Vector3(12.0, 6.8, 7.5),
+  'broken_cart':            new THREE.Vector3(14.0, 11.0, 14.0),
+  'cart':                   new THREE.Vector3(14.0, 11.0, 14.0),
+  '1fence':                 new THREE.Vector3(7.0, 7.5, 1.5),
+  'treestump':              new THREE.Vector3(4.0, 3.8, 4.0),
+  'tree_branches':          new THREE.Vector3(12.0, 3.5, 12.0)
+};
+
+export function getTargetPropSize(propName, unscaledSize) {
+  if (!propName) return new THREE.Vector3(3.0, 4.0, 3.0);
+  const clean = String(propName).trim().toLowerCase().replace(/[_-]/g, ' ');
+  const compact = clean.replace(/\s+/g, '');
+
+  let baseTarget = null;
+
+  // 1. Check if directly discovered from oldCityCenterMap.glb
+  for (const [key, size] of mapPropSizes.entries()) {
+    const keyCompact = key.replace(/[\s_-]+/g, '');
+    if (clean === key || compact === keyCompact || compact.includes(keyCompact) || keyCompact.includes(compact)) {
+      baseTarget = size.clone();
+      break;
+    }
+  }
+
+  // 2. Check calibrated natural map-proportional table
+  if (!baseTarget) {
+    for (const [key, size] of Object.entries(DEFAULT_PROP_TARGET_SIZES)) {
+      const keyCompact = key.replace(/[\s_-]+/g, '');
+      if (clean === key || compact === keyCompact || compact.includes(keyCompact) || keyCompact.includes(compact)) {
+        baseTarget = size.clone();
+        break;
+      }
+    }
+  }
+
+  // 3. Fallback: keep natural height relative to 13.2 unit player
+  if (!baseTarget) {
+    const defaultHeight = Math.min(8.0, Math.max(2.5, (unscaledSize && unscaledSize.y) || 4.0));
+    baseTarget = new THREE.Vector3((unscaledSize && unscaledSize.x) || 3.0, defaultHeight, (unscaledSize && unscaledSize.z) || 3.0);
+  }
+
+  // 4. Enforce hard per-category sanity clamps
+  const clamp = getCategorySanityClamp(propName);
+  baseTarget.y = Math.max(clamp.minHeight, Math.min(clamp.maxHeight, baseTarget.y));
+  baseTarget.x = Math.min(clamp.maxDim, baseTarget.x);
+  baseTarget.z = Math.min(clamp.maxDim, baseTarget.z);
+
+  return baseTarget;
+}
+
+export function applyPlayerDisguise(playerObj, disguise, options = {}) {
+  let id = null;
+  let player = null;
+  let playerRoot = null;
+
+  if (typeof playerObj === 'string') {
+    id = playerObj;
+    player = players[id];
+    playerRoot = playerMeshes[id];
+  } else if (playerObj && playerObj.isObject3D) {
+    playerRoot = playerObj;
+    id = playerRoot.userData && playerRoot.userData.id;
+    player = id ? players[id] : null;
+  } else if (playerObj && typeof playerObj === 'object') {
+    player = playerObj;
+    id = player.id;
+    playerRoot = id ? playerMeshes[id] : null;
+  }
+
+  if (!id && playerRoot && playerRoot.userData && playerRoot.userData.id) {
+    id = playerRoot.userData.id;
+  }
+
+  const isMe = (id === myId);
+  if (isMe && !player && players[myId]) {
+    player = players[myId];
+  }
+
+  if (!playerRoot && id) {
+    if (player) {
+      playerRoot = getOrCreatePlayerMesh(id, player);
+    } else if (isMe) {
+      playerRoot = getOrCreatePlayerMesh(myId, players[myId] || { id: myId, role: 'prop', alive: true });
+    }
+  }
+
+  // Dedicated disguise container THREE.Group on playerRoot
+  let disguiseContainer = playerRoot ? (playerRoot.userData?.disguiseContainer || playerRoot.disguiseContainer) : null;
+  if (playerRoot && !disguiseContainer) {
+    disguiseContainer = new THREE.Group();
+    disguiseContainer.name = `disguiseContainer_${id || 'unknown'}`;
+    disguiseContainer.scale.set(1, 1, 1);
+    disguiseContainer.frustumCulled = false;
+    playerRoot.add(disguiseContainer);
+    playerRoot.userData.disguiseContainer = disguiseContainer;
+    playerRoot.disguiseContainer = disguiseContainer;
+  }
+
+  // Helper to remove and dispose ALL children of disguiseContainer
+  function clearDisguiseContainer(container) {
+    if (!container) return;
+    while (container.children.length > 0) {
+      const child = container.children[0];
+      container.remove(child);
+      disposeMeshHierarchy(child);
+    }
+  }
+
+  // Legacy cleanup helper for direct children on playerRoot
+  function cleanupExistingDisguiseMeshes(root) {
+    if (!root) return;
+    const toRemove = [];
+    root.children.forEach((child) => {
+      if (child === root.userData.disguiseMesh || (child.name && child.name.startsWith('disguiseMesh'))) {
+        toRemove.push(child);
+      }
+    });
+    toRemove.forEach((child) => {
+      root.remove(child);
+      disposeMeshHierarchy(child);
+    });
+    root.userData.disguiseMesh = null;
+  }
+
+  const targetPropName = (disguise && (disguise.propName || disguise.name)) ? (disguise.propName || disguise.name) : (typeof disguise === 'string' ? disguise : null);
+
+  // Bug 1 Fix: Immediately return if targetPropName === playerObj.currentDisguiseName
+  // so periodic server state ticks NEVER re-load or re-swap an already active disguise.
+  const currentDisguise = (playerObj && typeof playerObj === 'object' && playerObj.currentDisguiseName !== undefined)
+    ? playerObj.currentDisguiseName
+    : (player?.currentDisguiseName ?? playerRoot?.currentDisguiseName ?? playerRoot?.userData?.currentDisguiseName ?? null);
+
+  if (targetPropName && targetPropName === currentDisguise) {
+    return;
+  }
+
+  const containerHasChildren = Boolean(
+    (disguiseContainer && disguiseContainer.children && disguiseContainer.children.length > 0) ||
+    (playerRoot?.disguiseContainer && playerRoot.disguiseContainer.children && playerRoot.disguiseContainer.children.length > 0) ||
+    (playerObj?.disguiseContainer && playerObj.disguiseContainer.children && playerObj.disguiseContainer.children.length > 0)
+  );
+
+  if (!targetPropName && !currentDisguise && !containerHasChildren && (!playerRoot || (!playerRoot.userData?.disguiseMesh && !playerRoot.userData?.isDisguised))) {
+    return;
+  }
+
+  // Increment disguiseLoadToken at the start of every change or clear
+  const nextToken = ((playerObj?.disguiseLoadToken || player?.disguiseLoadToken || playerRoot?.userData?.disguiseLoadToken || 0) + 1);
+  if (playerObj && typeof playerObj === 'object') playerObj.disguiseLoadToken = nextToken;
+  if (player) player.disguiseLoadToken = nextToken;
+  if (playerRoot) {
+    playerRoot.disguiseLoadToken = nextToken;
+    if (playerRoot.userData) playerRoot.userData.disguiseLoadToken = nextToken;
+  }
+  const capturedToken = nextToken;
+
+  // 1. If disguise is null (round reset / respawn / disguise broken / revert to normal skin):
+  if (!targetPropName) {
+    if (playerObj && typeof playerObj === 'object') {
+      playerObj.currentDisguiseName = null;
+      playerObj.disguise = null;
+      if (playerObj.disguiseContainer) {
+        clearDisguiseContainer(playerObj.disguiseContainer);
+      }
+    }
+    if (player) {
+      player.currentDisguiseName = null;
+      player.disguise = null;
+      player.isProp = false;
+      player.propId = null;
+    }
+    if (id && players[id]) {
+      players[id].currentDisguiseName = null;
+      players[id].disguise = null;
+      players[id].isProp = false;
+      players[id].propId = null;
+    }
+    if (isMe) {
+      isDisguised = false;
+      propTargetEyeHeight = STANDING_EYE_HEIGHT;
+    }
+    if (playerRoot) {
+      playerRoot.currentDisguiseName = null;
+      if (playerRoot.userData) {
+        playerRoot.userData.isDisguised = false;
+        playerRoot.userData.currentDisguiseName = null;
+        playerRoot.userData.pendingDisguiseName = null;
+      }
+
+      clearDisguiseContainer(disguiseContainer);
+      if (playerRoot.disguiseContainer && playerRoot.disguiseContainer !== disguiseContainer) {
+        clearDisguiseContainer(playerRoot.disguiseContainer);
+      }
+      cleanupExistingDisguiseMeshes(playerRoot);
+
+      // Restore normal character mesh (visible = true)
+      const bodyContainer = playerRoot.userData.bodyContainer;
+      if (bodyContainer) {
+        bodyContainer.visible = isMe ? false : true;
+        if (bodyContainer.userData.propMesh) {
+          bodyContainer.remove(bodyContainer.userData.propMesh);
+          disposeMeshHierarchy(bodyContainer.userData.propMesh);
+          bodyContainer.userData.propMesh = null;
+        }
+      }
+      if (playerRoot.userData.model) {
+        playerRoot.userData.model.visible = true;
+      }
+      if (playerRoot.userData.fallbackMesh) {
+        playerRoot.userData.fallbackMesh.visible = true;
+      }
+      if (!isMe && playerRoot && (!playerRoot.userData.model && !playerRoot.userData.fallbackMesh)) {
+        const targetPl = player || (id ? players[id] : null);
+        const skinId = resolvePlayerSkinId(targetPl);
+        const fallback = buildProceduralCharacter(targetPl, skinId, false);
+        if (bodyContainer) bodyContainer.add(fallback);
+        playerRoot.userData.fallbackMesh = fallback;
+        attachSkinToPlayer(id, playerRoot, skinId);
+      }
+      if (playerRoot.userData.badge && playerRoot.userData.badge.sprite) {
+        playerRoot.userData.badge.sprite.visible = !isMe && Boolean(!player || player.alive !== false);
+      }
+      if (isMe) {
+        playerRoot.visible = false;
+      } else {
+        playerRoot.visible = Boolean(!player || player.alive !== false);
+        playerRoot.frustumCulled = false;
+      }
+    }
+    return;
+  }
+
+  // 2. Disguise object is provided:
+  let modelPath = disguise.modelPath;
+  if (!modelPath && targetPropName) {
+    const found = (currentDisguiseProps || []).find((p) => p && p.name && p.name.toLowerCase() === targetPropName.toLowerCase()) ||
+                  DEFAULT_FALLBACK_DISGUISE_PROPS.find((p) => p && p.name && p.name.toLowerCase() === targetPropName.toLowerCase());
+    if (found) modelPath = found.modelPath;
+  }
+
+  if (!modelPath) {
+    console.warn('[applyPlayerDisguise] Missing modelPath for prop:', targetPropName);
+    return;
+  }
+
+  if (playerObj && typeof playerObj === 'object') playerObj.currentDisguiseName = targetPropName;
+  if (player) {
+    player.currentDisguiseName = targetPropName;
+    player.disguise = {
+      propName: targetPropName,
+      modelPath,
+      hitbox: disguise.hitbox || null
+    };
+    player.isProp = true;
+    player.propId = targetPropName;
+  }
+
+  if (!playerRoot) return;
+
+  playerRoot.currentDisguiseName = targetPropName;
+  if (playerRoot.userData) {
+    playerRoot.userData.currentDisguiseName = targetPropName;
+    playerRoot.userData.pendingDisguiseName = targetPropName;
+    playerRoot.userData.isDisguised = true;
+  }
+
+  loadPropDisguiseModel(modelPath).then((template) => {
+    // Check if the captured token still matches playerObj.disguiseLoadToken; if not, discard immediately
+    const activeToken = (playerObj && typeof playerObj === 'object' && playerObj.disguiseLoadToken !== undefined)
+      ? playerObj.disguiseLoadToken
+      : (player?.disguiseLoadToken ?? playerRoot?.userData?.disguiseLoadToken);
+
+    if (activeToken !== capturedToken) {
+      return; // Discard stale load so it never overwrites a newer disguise
+    }
+
+    if (!playerRoot) return;
+
+    // Hide normal character mesh (visible = false)
+    const bodyContainer = playerRoot.userData.bodyContainer;
+    if (bodyContainer) {
+      bodyContainer.visible = false;
+    }
+    if (playerRoot.userData.model) {
+      playerRoot.userData.model.visible = false;
+    }
+    if (playerRoot.userData.fallbackMesh) {
+      playerRoot.userData.fallbackMesh.visible = false;
+    }
+    if (playerRoot.userData.badge && playerRoot.userData.badge.sprite) {
+      playerRoot.userData.badge.sprite.visible = false;
+    }
+
+    // Before attaching a new model, remove and dispose ALL children of disguiseContainer
+    clearDisguiseContainer(disguiseContainer);
+    cleanupExistingDisguiseMeshes(playerRoot);
+    if (bodyContainer && bodyContainer.userData.propMesh) {
+      bodyContainer.remove(bodyContainer.userData.propMesh);
+      disposeMeshHierarchy(bodyContainer.userData.propMesh);
+      bodyContainer.userData.propMesh = null;
+    }
+
+    // Attach clone of chosen .glb model inside disguiseContainer
+    const disguiseMesh = template.clone(true);
+    disguiseMesh.name = `disguiseMesh_${targetPropName}`;
+    disguiseMesh.traverse((child) => {
+      if (child.isMesh || child.isSkinnedMesh) {
+        child.castShadow = true;
+        child.receiveShadow = true;
+        child.frustumCulled = false;
+      }
+    });
+
+    // 1. Measure raw unscaled template box & max dimension
+    disguiseMesh.scale.set(1, 1, 1);
+    disguiseMesh.position.set(0, 0, 0);
+    disguiseMesh.updateMatrixWorld(true);
+
+    const unscaledBox = new THREE.Box3().setFromObject(disguiseMesh);
+    const unscaledSize = new THREE.Vector3();
+    unscaledBox.getSize(unscaledSize);
+    const rawMaxDim = Math.max(unscaledSize.x, unscaledSize.y, unscaledSize.z);
+
+    // 2. Find target size & enforce category sanity clamps
+    const targetSize = getTargetPropSize(targetPropName, unscaledSize);
+    const clamp = getCategorySanityClamp(targetPropName);
+
+    // 3. Derive scale factor
+    let scaleFactor = 1.0;
+    if (clamp.isFlat) {
+      const unscaledHoriz = Math.max(unscaledSize.x, unscaledSize.z);
+      const targetHoriz = Math.max(targetSize.x, targetSize.z);
+      scaleFactor = targetHoriz / Math.max(0.001, unscaledHoriz);
+    } else if (unscaledSize.y > 0.001 && targetSize.y > 0.001) {
+      scaleFactor = targetSize.y / unscaledSize.y;
+    } else {
+      scaleFactor = targetSize.x / Math.max(0.001, unscaledSize.x);
+    }
+
+    // Hard per-category sanity clamps so no prop can ever become giant
+    if (rawMaxDim * scaleFactor > clamp.maxDim) {
+      scaleFactor = clamp.maxDim / Math.max(0.001, rawMaxDim);
+    }
+    if (unscaledSize.y * scaleFactor > clamp.maxHeight) {
+      scaleFactor = clamp.maxHeight / Math.max(0.001, unscaledSize.y);
+    }
+    if (!Number.isFinite(scaleFactor) || scaleFactor <= 0) scaleFactor = 1.0;
+
+    disguiseMesh.scale.set(scaleFactor, scaleFactor, scaleFactor);
+    disguiseMesh.updateMatrixWorld(true);
+
+    // 4. Recalculate THREE.Box3 after scaling, center horizontally and keep bottom flush on ground (y = 0)
+    const scaledBox = new THREE.Box3().setFromObject(disguiseMesh);
+    const scaledCenter = new THREE.Vector3();
+    scaledBox.getCenter(scaledCenter);
+
+    disguiseMesh.position.set(-scaledCenter.x, -scaledBox.min.y, -scaledCenter.z);
+    disguiseMesh.updateMatrixWorld(true);
+
+    const finalBox = new THREE.Box3().setFromObject(disguiseMesh);
+    const finalSize = new THREE.Vector3();
+    finalBox.getSize(finalSize);
+
+    disguiseContainer.add(disguiseMesh);
+    playerRoot.userData.disguiseMesh = disguiseMesh;
+
+    // Tight invisible collider matching the scaled disguise mesh's exact world-space THREE.Box3
+    const colliderGeo = new THREE.BoxGeometry(
+      Math.max(0.1, finalSize.x),
+      Math.max(0.1, finalSize.y),
+      Math.max(0.1, finalSize.z)
+    );
+    const colliderMat = new THREE.MeshBasicMaterial({ transparent: true, opacity: 0, depthWrite: false });
+    const disguiseCollider = new THREE.Mesh(colliderGeo, colliderMat);
+    disguiseCollider.name = `disguiseCollider_${targetPropName}`;
+    disguiseCollider.position.set(0, finalSize.y / 2, 0);
+    disguiseCollider.userData.isDisguiseCollider = true;
+    disguiseContainer.add(disguiseCollider);
+    playerRoot.userData.disguiseCollider = disguiseCollider;
+    playerRoot.userData.disguiseBox = finalBox;
+
+    playerRoot.userData.isDisguised = true;
+    playerRoot.userData.currentDisguiseName = targetPropName;
+    playerRoot.userData.pendingDisguiseName = null;
+
+    if (isMe) {
+      isDisguised = true;
+      playerRoot.visible = true;
+
+      // Bug 3: Set camera eye height to roughly 85% of object height, min 2.0, max STANDING_EYE_HEIGHT
+      const rawEyeHeight = finalSize.y * 0.85;
+      propTargetEyeHeight = Math.max(2.0, Math.min(STANDING_EYE_HEIGHT, rawEyeHeight));
+
+      const groundY = (typeof smoothedFloorHeight === 'number') ? (smoothedFloorHeight + jumpOffset) : 0;
+      playerRoot.position.set(localX, groundY, localZ);
+      camera.getWorldDirection(tmpDir);
+      playerRoot.rotation.y = Math.atan2(tmpDir.x, tmpDir.z);
+
+      // Final accurate hitbox measured from scaled THREE.Box3
+      const hitbox = {
+        width: Math.round(finalSize.x * 100) / 100,
+        height: Math.round(finalSize.y * 100) / 100,
+        depth: Math.round(finalSize.z * 100) / 100
+      };
+
+      // Bug 1 & Bug 4: ONLY emit to server if triggered by user action (Right-Click)
+      if (options && options.emitSocket && socket && hasJoined) {
+        socket.emit('propDisguise', {
+          propName: targetPropName,
+          hitbox
+        });
+      }
+
+      if (players[myId]) {
+        players[myId].disguise = {
+          propName: targetPropName,
+          modelPath,
+          hitbox
+        };
+        players[myId].isProp = true;
+        players[myId].propId = targetPropName;
+      }
+    } else {
+      playerRoot.visible = Boolean(player && player.alive);
+    }
+  }).catch((err) => {
+    if (playerRoot.userData) playerRoot.userData.pendingDisguiseName = null;
+    console.error(`[applyPlayerDisguise] Failed to load prop model "${modelPath}":`, err);
+  });
+}
+window.applyPlayerDisguise = applyPlayerDisguise;
+
+export function revertToNormalSkin() {
+  if (!hasJoined || myRole !== 'prop' || !amAlive) return;
+  const isCurrentlyDisguised = isDisguised || Boolean(players[myId]?.currentDisguiseName) || Boolean(players[myId]?.disguise);
+  if (!isCurrentlyDisguised) return;
+
+  applyPlayerDisguise(myId, null);
+  if (socket) {
+    socket.emit('propDisguise', { propName: null });
+  }
+}
+window.revertToNormalSkin = revertToNormalSkin;
+
 function getOrCreatePlayerMesh(id, player) {
   let playerRoot = playerMeshes[id];
   const isMe = id === myId;
 
-  const disguised = Boolean(player.isProp && player.propId);
+  if (player) {
+    if (player.currentDisguiseName === undefined) player.currentDisguiseName = (player.disguise && player.disguise.propName) || null;
+    if (player.disguiseLoadToken === undefined) player.disguiseLoadToken = 0;
+  }
+
+  const disguised = Boolean(player.disguise || (player.isProp && player.propId));
   const skinId = resolvePlayerSkinId(player);
   const wantsCharacter = !disguised;
 
@@ -3199,6 +3909,10 @@ function getOrCreatePlayerMesh(id, player) {
     playerRoot.userData.id = id;
     playerRoot.userData.isCharacter = wantsCharacter;
     playerRoot.userData.isDisguised = disguised;
+    playerRoot.userData.currentDisguiseName = player?.currentDisguiseName || null;
+    playerRoot.userData.disguiseLoadToken = player?.disguiseLoadToken || 0;
+    playerRoot.currentDisguiseName = playerRoot.userData.currentDisguiseName;
+    playerRoot.disguiseLoadToken = playerRoot.userData.disguiseLoadToken;
     playerRoot.userData.skinFile = null;
     playerRoot.userData.pendingSkinFile = null;
     playerRoot.userData.model = null;
@@ -3208,6 +3922,15 @@ function getOrCreatePlayerMesh(id, player) {
     playerRoot.userData.lastPosTime = performance.now();
     playerRoot.userData.initializedPos = false;
     playerRoot.userData.lastLoggedSkin = skinId;
+
+    // Dedicated disguise container THREE.Group on playerRoot
+    const disguiseContainer = new THREE.Group();
+    disguiseContainer.name = `disguiseContainer_${id}`;
+    disguiseContainer.scale.set(1, 1, 1);
+    disguiseContainer.frustumCulled = false;
+    playerRoot.add(disguiseContainer);
+    playerRoot.userData.disguiseContainer = disguiseContainer;
+    playerRoot.disguiseContainer = disguiseContainer;
 
     // bodyContainer holds ONLY the active skin .glb, procedural fallback body, or prop box
     const bodyContainer = new THREE.Group();
@@ -3227,9 +3950,17 @@ function getOrCreatePlayerMesh(id, player) {
     }
 
     if (disguised) {
-      const propBox = createPropBoxMesh(player, skinId);
-      bodyContainer.add(propBox);
-      bodyContainer.userData.propMesh = propBox;
+      const fallback = buildProceduralCharacter(player, skinId, player.role === 'hunter');
+      fallback.visible = false;
+      bodyContainer.add(fallback);
+      playerRoot.userData.fallbackMesh = fallback;
+      if (player.disguise) {
+        applyPlayerDisguise(playerRoot, player.disguise);
+      } else {
+        const propBox = createPropBoxMesh(player, skinId);
+        bodyContainer.add(propBox);
+        bodyContainer.userData.propMesh = propBox;
+      }
     } else {
       const fallback = buildProceduralCharacter(player, skinId, player.role === 'hunter');
       bodyContainer.add(fallback);
@@ -3274,17 +4005,36 @@ function getOrCreatePlayerMesh(id, player) {
         disposeMeshHierarchy(bodyContainer.userData.propMesh);
         bodyContainer.userData.propMesh = null;
       }
+      if (playerRoot.userData.disguiseMesh) {
+        playerRoot.remove(playerRoot.userData.disguiseMesh);
+        disposeMeshHierarchy(playerRoot.userData.disguiseMesh);
+        playerRoot.userData.disguiseMesh = null;
+      }
       ud.skinFile = null;
       ud.pendingSkinFile = null;
 
       if (disguised) {
-        const propBox = createPropBoxMesh(player, skinId);
-        bodyContainer.add(propBox);
-        bodyContainer.userData.propMesh = propBox;
+        const fallback = buildProceduralCharacter(player, skinId, player.role === 'hunter');
+        fallback.visible = false;
+        bodyContainer.add(fallback);
+        ud.fallbackMesh = fallback;
+        if (player.disguise) {
+          applyPlayerDisguise(playerRoot, player.disguise);
+        } else {
+          const propBox = createPropBoxMesh(player, skinId);
+          bodyContainer.add(propBox);
+          bodyContainer.userData.propMesh = propBox;
+        }
       } else {
         const fallback = buildProceduralCharacter(player, skinId, player.role === 'hunter');
         bodyContainer.add(fallback);
         ud.fallbackMesh = fallback;
+      }
+    } else if (disguised && player.disguise) {
+      const currentOrPending = playerRoot.userData.pendingDisguiseName || playerRoot.userData.currentDisguiseName;
+      const targetDisguise = player.disguise.propName || player.disguise.name;
+      if (!playerRoot.userData.disguiseMesh || currentOrPending !== targetDisguise) {
+        applyPlayerDisguise(playerRoot, player.disguise);
       }
     } else if (disguised && bodyContainer.userData.propMesh) {
       const boxColor = resolveDisguiseColor(player);
@@ -3317,7 +4067,7 @@ function getOrCreatePlayerMesh(id, player) {
   }
 
   if (isMe) {
-    playerRoot.visible = false;
+    playerRoot.visible = Boolean(playerRoot.userData.isDisguised);
   } else {
     playerRoot.visible = Boolean(player.alive);
     playerRoot.frustumCulled = false;
@@ -3369,17 +4119,27 @@ function updatePlayerMeshes() {
     }
 
     const playerRoot = getOrCreatePlayerMesh(id, player);
-    if (!player.alive || isMe) {
+    if (!player.alive) {
       playerRoot.visible = false;
+      continue;
+    }
+
+    if (isMe) {
+      const groundY = (typeof smoothedFloorHeight === 'number') ? (smoothedFloorHeight + jumpOffset) : Math.max(0, camera.position.y - getCurrentEyeHeight());
+      playerRoot.position.set(px, groundY, pz);
+      camera.getWorldDirection(tmpDir);
+      playerRoot.rotation.y = Math.atan2(tmpDir.x, tmpDir.z);
+      playerRoot.visible = Boolean(playerRoot.userData.isDisguised);
       continue;
     }
 
     playerRoot.visible = true;
     playerRoot.frustumCulled = false;
 
-    // Ground height: player.y is eye level (~12), ground height is Math.max(0, player.y - 12)
-    const rawY = typeof player.y === 'number' ? player.y : PLAYER_EYE_HEIGHT;
-    const targetGroundY = Math.max(0, rawY - PLAYER_EYE_HEIGHT);
+    // Ground height: match prop disguise eye height if disguised, else standing eye height
+    const eyeH = player.disguise ? Math.max(2.0, Math.min(PLAYER_EYE_HEIGHT, (player.disguise.hitbox?.height || 5.0) * 0.85)) : PLAYER_EYE_HEIGHT;
+    const rawY = typeof player.y === 'number' ? player.y : eyeH;
+    const targetGroundY = Math.max(0, rawY - eyeH);
     const targetYaw = (typeof player.yaw === 'number') ? player.yaw : ((typeof player.rotation === 'number') ? player.rotation : (playerRoot.rotation.y || 0));
 
     const ud = playerRoot.userData;
@@ -3425,7 +4185,7 @@ function updatePlayerMeshes() {
     if (ud.badge) {
       updatePlayerBadge(ud.badge, player.username || player.displayName || 'Survivor', player.role);
       if (ud.badge.sprite) {
-        ud.badge.sprite.visible = !player.isProp && Boolean(player.alive);
+        ud.badge.sprite.visible = !player.isProp && !ud.isDisguised && Boolean(player.alive);
       }
     }
   }
@@ -3836,6 +4596,7 @@ function showHud() {
   updateRoleDisplay();
   updateTimerDisplay();
   updateLobbyUi();
+  updateDisguiseHotbarVisibility();
 }
 
 function hideHud() {
@@ -3849,6 +4610,7 @@ function hideHud() {
   if (lockHint) lockHint.classList.add('hidden');
   if (weaponHud) weaponHud.classList.add('hidden');
   if (healProgressContainer) healProgressContainer.classList.add('hidden');
+  updateDisguiseHotbarVisibility();
 }
 
 function updateLobbyUi() {
@@ -6044,9 +6806,13 @@ function attachSocketListeners() {
 
     for (const [pId, pData] of Object.entries(players)) {
       if (pId !== myId) getOrCreatePlayerMesh(pId, pData);
+      if (pData && pData.disguise) {
+        applyPlayerDisguise(pId, pData.disguise);
+      }
     }
     rebuildMapMeshes(); rebuildPropMeshes(); updatePlayerMeshes(); updateNPCMeshes(); clearTracers();
-    resetCombatState(); updateRoleDisplay(); updateHealthDisplay(); updateLobbyStats(); updateLobbyUi();
+    if (data.disguiseProps) setDisguiseProps(data.disguiseProps);
+    resetCombatState(); updateRoleDisplay(); updateHealthDisplay(); updateLobbyStats(); updateLobbyUi(); updateDisguiseHotbarVisibility();
   });
 
   socket.on('joinError', (err) => {
@@ -6071,6 +6837,9 @@ function attachSocketListeners() {
     if (data.id !== myId && data.player) {
       console.log('[skin-sync]', data.player.username, 'equippedSkin:', data.player.equippedSkin);
       getOrCreatePlayerMesh(data.id, data.player);
+      if (data.player.disguise) {
+        applyPlayerDisguise(data.id, data.player.disguise);
+      }
     }
     updatePlayerMeshes(); updateLobbyStats();
   });
@@ -6149,10 +6918,40 @@ function attachSocketListeners() {
 
   socket.on('stateUpdate', (data) => {
     const wasAlive = amAlive;
+    const oldPlayers = players || {};
     players = data.players; npcs = data.npcs || {}; lootDrops = data.lootDrops || {};
+    for (const [pId, pData] of Object.entries(players)) {
+      const mesh = playerMeshes[pId];
+      const hadDisguise = Boolean(
+        oldPlayers[pId]?.disguise ||
+        oldPlayers[pId]?.currentDisguiseName ||
+        oldPlayers[pId]?.isProp ||
+        mesh?.userData?.isDisguised ||
+        (mesh?.userData?.disguiseContainer && mesh.userData.disguiseContainer.children.length > 0) ||
+        (mesh?.disguiseContainer && mesh.disguiseContainer.children.length > 0)
+      );
+
+      if (!pData.disguise) {
+        pData.disguise = null;
+        pData.currentDisguiseName = null;
+        if (hadDisguise) {
+          applyPlayerDisguise(pId, null);
+        }
+      } else {
+        if (pData.currentDisguiseName === undefined) {
+          pData.currentDisguiseName = (pData.disguise && (pData.disguise.propName || pData.disguise.name)) || null;
+        }
+      }
+      if (pData.disguiseLoadToken === undefined) {
+        pData.disguiseLoadToken = (oldPlayers[pId] && oldPlayers[pId].disguiseLoadToken) || (playerMeshes[pId] && playerMeshes[pId].userData.disguiseLoadToken) || 0;
+      }
+    }
     if (!players[myId]) return;
     const me = players[myId];
-    isDisguised = me.isProp;
+    isDisguised = Boolean(me.isProp && me.disguise);
+    if (!me.disguise) {
+      propTargetEyeHeight = STANDING_EYE_HEIGHT;
+    }
     myRole = me.role;
     amAlive = me.alive;
     myHealth = me.health != null ? me.health : (me.hp != null ? me.hp : myHealth);
@@ -6183,15 +6982,35 @@ function attachSocketListeners() {
 
   socket.on('playerMoved', (data) => {
     if (!data || !data.id || data.id === myId) return;
+    const existingPlayer = players[data.id];
+    const hadDisguise = Boolean(existingPlayer?.disguise || existingPlayer?.currentDisguiseName || existingPlayer?.isProp);
     if (!players[data.id]) {
       players[data.id] = data;
     } else {
       Object.assign(players[data.id], data);
     }
-    const mesh = getOrCreatePlayerMesh(data.id, players[data.id]);
-    if (mesh) {
-      mesh.visible = data.alive !== false;
-      mesh.frustumCulled = false;
+    const mesh = playerMeshes[data.id];
+    const meshIsDisguised = Boolean(
+      mesh?.userData?.isDisguised ||
+      mesh?.userData?.disguiseMesh ||
+      (mesh?.userData?.disguiseContainer && mesh.userData.disguiseContainer.children.length > 0) ||
+      (mesh?.disguiseContainer && mesh.disguiseContainer.children.length > 0)
+    );
+
+    if (!data.disguise) {
+      players[data.id].disguise = null;
+      players[data.id].currentDisguiseName = null;
+      if (hadDisguise || meshIsDisguised) {
+        applyPlayerDisguise(data.id, null);
+      }
+    } else if (data.disguise && (!mesh?.userData?.isDisguised || mesh?.userData?.currentDisguiseName !== (data.disguise.propName || data.disguise.name))) {
+      applyPlayerDisguise(data.id, data.disguise);
+    }
+
+    const updatedMesh = getOrCreatePlayerMesh(data.id, players[data.id]);
+    if (updatedMesh) {
+      updatedMesh.visible = data.alive !== false;
+      updatedMesh.frustumCulled = false;
     }
   });
 
@@ -6231,19 +7050,27 @@ function attachSocketListeners() {
 
   socket.on('playerDisguised', (data) => {
     if (!data || !data.id) return;
-    if (data.id === myId) {
-      isDisguised = !!data.isProp;
-    }
-    if (players[data.id]) {
-      players[data.id].isProp = !!data.isProp;
-      players[data.id].propId = data.propType || data.propId;
-    }
-    if (data.id !== myId) {
-      removePlayerMesh(data.id);
-      if (players[data.id]) {
-        getOrCreatePlayerMesh(data.id, players[data.id]);
+    const isMe = data.id === myId;
+    if (isMe) {
+      isDisguised = Boolean(data.isProp && data.disguise);
+      if (!data.disguise) {
+        propTargetEyeHeight = STANDING_EYE_HEIGHT;
       }
     }
+    if (players[data.id]) {
+      players[data.id].isProp = Boolean(data.isProp && data.disguise);
+      players[data.id].propId = data.disguise ? (data.propType || data.propId || (data.disguise.propName || data.disguise.name)) : null;
+      players[data.id].disguise = data.disguise || null;
+      if (!data.disguise) {
+        players[data.id].currentDisguiseName = null;
+      }
+    }
+    if (data.disguise) {
+      applyPlayerDisguise(data.id, data.disguise);
+    } else {
+      applyPlayerDisguise(data.id, null);
+    }
+    updatePlayerMeshes();
   });
 
   socket.on('fireTracer', (tracer) => { spawnTracer(tracer); });
@@ -6262,7 +7089,12 @@ function attachSocketListeners() {
       myIsHealing = false;
     }
     cancelHeal();
-    if (data.disguiseBroken) { disguiseBreakNotification = performance.now(); isDisguised = false; }
+    if (data.disguiseBroken) {
+      disguiseBreakNotification = performance.now();
+      isDisguised = false;
+      propTargetEyeHeight = STANDING_EYE_HEIGHT;
+      applyPlayerDisguise(myId, null);
+    }
     if (data.wasMelee) damageFlashAlpha = 0.85;
     updateHealthDisplay();
   });
@@ -6279,6 +7111,8 @@ function attachSocketListeners() {
     damageFlashAlpha = 0.8;
     disguiseBreakNotification = performance.now();
     isDisguised = false;
+    propTargetEyeHeight = STANDING_EYE_HEIGHT;
+    applyPlayerDisguise(myId, null);
     if (myRole === 'prop' && myIsPropHealing) {
       healInterruptedUntil = performance.now() + 2000;
       myIsPropHealing = false;
@@ -6304,6 +7138,7 @@ function attachSocketListeners() {
   socket.on('died', () => {
     amAlive = false; radarContacts = {}; isAiming = false; cancelHeal(); isCrouching = false;
     updateWeaponHud(); updateRoleDisplay(); updateHealthDisplay(); showDeathScreen();
+    updateDisguiseHotbarVisibility();
   });
 
   socket.on('timeUpdate', (data) => {
@@ -6323,7 +7158,9 @@ function attachSocketListeners() {
       selectedTimeLimit = data.timeLimit; originalDuration = data.timeLimit;
       if (matchState === 'waiting') timeLeft = data.timeLimit;
     }
+    if (data.disguiseProps) setDisguiseProps(data.disguiseProps);
     syncHostSettingsSelects(); updateMapInfo(); updateTimerDisplay(); updateLobbyUi();
+    updateDisguiseHotbarVisibility();
   });
 
   socket.on('matchOver', (data) => {
@@ -6331,6 +7168,7 @@ function attachSocketListeners() {
     const winner = data.winner || 'PROPS'; const lb = Array.isArray(data.leaderboard) ? data.leaderboard : [];
     showMatchOver(winner, lb, data.intermissionSeconds || 10);
     if (window.__gameMusicController) window.__gameMusicController.syncState();
+    updateDisguiseHotbarVisibility();
   });
 
   socket.on('matchEnd', (data) => {
@@ -6338,6 +7176,11 @@ function attachSocketListeners() {
     const winner = data.winner || 'PROPS'; const lb = Array.isArray(data.leaderboard) ? data.leaderboard : [];
     showMatchOver(winner, lb, 10);
     if (window.__gameMusicController) window.__gameMusicController.syncState();
+    updateDisguiseHotbarVisibility();
+  });
+
+  socket.on('disguiseProps', (props) => {
+    setDisguiseProps(props);
   });
 
   socket.on('matchStarted', (data) => {
@@ -6366,8 +7209,13 @@ function attachSocketListeners() {
 
     for (const [pId, pData] of Object.entries(players)) {
       if (pId !== myId) getOrCreatePlayerMesh(pId, pData);
+      if (pData && pData.disguise) {
+        applyPlayerDisguise(pId, pData.disguise);
+      }
     }
+    if (data.disguiseProps) setDisguiseProps(data.disguiseProps);
     resetCombatState(); updatePlayerMeshes(); updateRoleDisplay(); updateHealthDisplay(); updateLobbyStats(); showHud(); updateTimerDisplay(); updateLobbyUi();
+    updateDisguiseHotbarVisibility();
   });
 }
 
@@ -6376,6 +7224,13 @@ function attachSocketListeners() {
 // ----------------------------------------------------
 window.addEventListener('keydown', (event) => {
   if (!event.key) return; // Safety check
+  if (event.key === 'Tab' || event.code === 'Tab') {
+    if (isPropHotbarActive() && !isInputOrModalActive()) {
+      event.preventDefault();
+      cycleDisguiseProp(event.shiftKey ? -1 : 1);
+      return;
+    }
+  }
   const key = event.key.toLowerCase();
   if (key in keys) { keys[key] = true; }
   if (event.code === 'Space') { keys.space = true; if (hasJoined && amAlive) { event.preventDefault(); } }
@@ -6385,7 +7240,18 @@ window.addEventListener('keydown', (event) => {
   if (key === 'h' && hasJoined && amAlive) { triggerPropHeal(); }
   if (key === '1' && hasJoined && amAlive) { switchWeapon('primary'); }
   if (key === '2' && hasJoined && amAlive) { switchWeapon('secondary'); }
-  if (key === 'r' && hasJoined && amAlive) { startReload(); }
+  if ((event.code === 'KeyR' || key === 'r') && hasJoined && amAlive) {
+    const isCurrentlyDisguised = isDisguised || Boolean(players[myId]?.currentDisguiseName) || Boolean(players[myId]?.disguise);
+    if (myRole === 'prop' && isCurrentlyDisguised) {
+      event.preventDefault();
+      revertToNormalSkin();
+      return;
+    }
+    if (myRole === 'hunter') {
+      startReload();
+      return;
+    }
+  }
 });
 
 window.addEventListener('keyup', (event) => {
@@ -6437,8 +7303,98 @@ document.addEventListener('mousedown', (event) => {
 });
 
 window.addEventListener('contextmenu', (event) => { event.preventDefault(); });
-document.addEventListener('mousedown', (event) => { if (event.button === 2 && controls && controls.isLocked && hasJoined && amAlive && myRole === 'hunter') isAiming = true; });
+document.addEventListener('mousedown', (event) => {
+  if (event.button === 2) {
+    event.preventDefault();
+    if (controls && controls.isLocked && hasJoined && amAlive && myRole === 'hunter') {
+      isAiming = true;
+    } else if (hasJoined && amAlive && myRole === 'prop') {
+      if (selectedDisguiseProp) {
+        const propName = selectedDisguiseProp.propName || selectedDisguiseProp.name;
+        const currentProp = players[myId]?.currentDisguiseName || (playerMeshes[myId] && playerMeshes[myId].userData.currentDisguiseName);
+        if (propName && propName !== currentProp) {
+          applyPlayerDisguise(myId, selectedDisguiseProp, { emitSocket: true });
+        }
+      }
+    }
+  }
+});
 document.addEventListener('mouseup', (event) => { if (event.button === 2) isAiming = false; });
+
+export function raycastHunterShot(origin, direction, targetPlayerList) {
+  if (!camera) return null;
+  const rayOrigin = origin ? origin.clone() : camera.position.clone();
+  const rayDir = direction ? direction.clone() : tmpDir.clone();
+  if (rayDir.lengthSq() < 0.000001) return null;
+  rayDir.normalize();
+
+  const hunterRaycaster = new THREE.Raycaster(rayOrigin, rayDir, 0, 6000);
+
+  let closestObstacleDist = Infinity;
+  const obstacleObjects = [];
+  if (mapGroup && mapGroup.children) {
+    for (const c of mapGroup.children) { if (c.visible !== false) obstacleObjects.push(c); }
+  }
+  if (propGroup && propGroup.children) {
+    for (const c of propGroup.children) { if (c.visible !== false) obstacleObjects.push(c); }
+  }
+  if (obstacleObjects.length > 0) {
+    const obsHits = hunterRaycaster.intersectObjects(obstacleObjects, true);
+    if (obsHits.length > 0) {
+      closestObstacleDist = obsHits[0].distance;
+    }
+  }
+
+  const playerDict = targetPlayerList || players;
+  let closestHit = null;
+
+  for (const [id, targetPlayer] of Object.entries(playerDict)) {
+    if (id === myId || !targetPlayer || !targetPlayer.alive || targetPlayer.role !== 'prop') continue;
+    const playerObj = playerMeshes[id];
+    if (!playerObj || playerObj.visible === false) continue;
+
+    const isDisguised = Boolean(
+      targetPlayer.currentDisguiseName ||
+      (targetPlayer.disguise && targetPlayer.disguise.propName) ||
+      playerObj.currentDisguiseName ||
+      playerObj.userData?.currentDisguiseName ||
+      playerObj.userData?.isDisguised
+    );
+
+    let hits = [];
+    if (isDisguised) {
+      // Disguised Prop: completely exclude the hidden humanoid character mesh and default player collider from raycasting.
+      // Raycast ONLY against active disguise meshes (or tight Box3 collider) inside playerObj.disguiseContainer.
+      const disguiseContainer = playerObj.userData?.disguiseContainer || playerObj.disguiseContainer;
+      if (disguiseContainer) {
+        hits = hunterRaycaster.intersectObject(disguiseContainer, true);
+      }
+    } else {
+      // NOT disguised: raycast against their normal character mesh/hitbox as before.
+      const normalTarget = playerObj.userData?.bodyContainer || playerObj.userData?.model || playerObj.userData?.fallbackMesh || playerObj;
+      hits = hunterRaycaster.intersectObject(normalTarget, true);
+    }
+
+    if (hits.length > 0) {
+      const hit = hits[0];
+      if (hit.distance < closestObstacleDist) {
+        if (!closestHit || hit.distance < closestHit.distance) {
+          closestHit = {
+            victimId: id,
+            distance: hit.distance,
+            point: hit.point,
+            targetPlayer,
+            playerObj,
+            isDisguised
+          };
+        }
+      }
+    }
+  }
+
+  return closestHit;
+}
+window.raycastHunterShot = raycastHunterShot;
 
 function handleShoot() {
   if (!socket || !hasJoined || matchState !== 'playing' || myRole !== 'hunter' || !amAlive || isReloading) return;
@@ -6449,7 +7405,17 @@ function handleShoot() {
   lastShotTimeByWeapon[equippedWeapon] = now; ammo[equippedWeapon]--; updateWeaponHud();
   camera.getWorldDirection(tmpDir);
   if (tmpDir.lengthSq() < 0.000001) return;
-  socket.emit('shoot', { dx: tmpDir.x, dy: tmpDir.y, dz: tmpDir.z, weaponType: equippedWeapon });
+
+  const hitResult = raycastHunterShot();
+
+  socket.emit('shoot', {
+    dx: tmpDir.x,
+    dy: tmpDir.y,
+    dz: tmpDir.z,
+    weaponType: equippedWeapon,
+    hitTarget: hitResult ? hitResult.victimId : null,
+    hitPoint: hitResult ? hitResult.point : null
+  });
 }
 
 function handleMeleeAttack() {
@@ -6500,6 +7466,347 @@ function equippedItemName(slot) {
   return item ? getItemDisplayName(item) : '—';
 }
 
+// ====================================================
+// Prop Disguise Thumbnail Generator & Hotbar Logic
+// ====================================================
+let thumbRenderer = null;
+let thumbScene = null;
+let thumbCamera = null;
+let thumbGltfLoader = null;
+const propThumbnailCache = new Map();
+const propThumbnailPromises = new Map();
+let thumbRenderQueue = Promise.resolve();
+
+function initThumbRenderer() {
+  if (thumbRenderer) return;
+  try {
+    const offCanvas = document.createElement('canvas');
+    offCanvas.width = 128;
+    offCanvas.height = 128;
+    thumbRenderer = new THREE.WebGLRenderer({
+      canvas: offCanvas,
+      alpha: true,
+      antialias: true,
+      preserveDrawingBuffer: true
+    });
+    thumbRenderer.setSize(128, 128, false);
+    thumbRenderer.setPixelRatio(1);
+    thumbRenderer.setClearColor(0x000000, 0);
+
+    thumbScene = new THREE.Scene();
+    thumbCamera = new THREE.PerspectiveCamera(40, 1, 0.1, 100);
+
+    const ambient = new THREE.AmbientLight(0xffffff, 1.4);
+    thumbScene.add(ambient);
+
+    const keyLight = new THREE.DirectionalLight(0xffffff, 1.6);
+    keyLight.position.set(3, 4, 5);
+    thumbScene.add(keyLight);
+
+    const fillLight = new THREE.DirectionalLight(0x88bbff, 0.9);
+    fillLight.position.set(-4, 2, -2);
+    thumbScene.add(fillLight);
+
+    const rimLight = new THREE.DirectionalLight(0xffeedd, 0.7);
+    rimLight.position.set(0, -3, -3);
+    thumbScene.add(rimLight);
+  } catch (err) {
+    console.error('[PropHotbar] Failed to initialize offscreen thumbnail renderer:', err);
+    thumbRenderer = null;
+  }
+}
+
+function getThumbGltfLoader() {
+  if (!thumbGltfLoader) {
+    thumbGltfLoader = new GLTFLoader();
+    try {
+      const dracoLoader = new DRACOLoader();
+      dracoLoader.setDecoderPath('https://www.gstatic.com/draco/versioned/decoders/1.5.6/');
+      thumbGltfLoader.setDRACOLoader(dracoLoader);
+    } catch (e) {}
+  }
+  return thumbGltfLoader;
+}
+
+function generatePropThumbnail(modelPath) {
+  if (!modelPath) return Promise.resolve(null);
+  if (propThumbnailCache.has(modelPath)) {
+    return Promise.resolve(propThumbnailCache.get(modelPath));
+  }
+  if (propThumbnailPromises.has(modelPath)) {
+    return propThumbnailPromises.get(modelPath);
+  }
+
+  const promise = new Promise((resolve) => {
+    initThumbRenderer();
+    if (!thumbRenderer || !thumbScene || !thumbCamera) {
+      resolve(null);
+      return;
+    }
+
+    const loader = getThumbGltfLoader();
+    const loadUrl = encodeURI(modelPath);
+    loader.load(
+      loadUrl,
+      (gltf) => {
+        thumbRenderQueue = thumbRenderQueue.then(() => {
+          return new Promise((renderDone) => {
+            try {
+              const model = gltf.scene;
+
+              const badNodes = [];
+              model.traverse((node) => {
+                if (node.isLight || node.isCamera) badNodes.push(node);
+              });
+              badNodes.forEach((node) => node.parent && node.parent.remove(node));
+
+              const box = new THREE.Box3().setFromObject(model);
+              const center = new THREE.Vector3();
+              box.getCenter(center);
+              const size = new THREE.Vector3();
+              box.getSize(size);
+
+              model.position.x = -center.x;
+              model.position.y = -center.y;
+              model.position.z = -center.z;
+
+              const maxDim = Math.max(size.x, size.y, size.z, 0.01);
+              const fovRad = (thumbCamera.fov * Math.PI) / 180;
+              let dist = (maxDim / 2) / Math.tan(fovRad / 2);
+              dist *= 1.35;
+
+              thumbCamera.position.set(dist * 0.75, dist * 0.55, dist * 0.85);
+              thumbCamera.near = Math.max(0.01, dist * 0.05);
+              thumbCamera.far = dist * 10;
+              thumbCamera.lookAt(0, 0, 0);
+              thumbCamera.updateProjectionMatrix();
+
+              thumbScene.add(model);
+              thumbRenderer.render(thumbScene, thumbCamera);
+
+              const dataUrl = thumbRenderer.domElement.toDataURL('image/png');
+              propThumbnailCache.set(modelPath, dataUrl);
+
+              thumbScene.remove(model);
+              model.traverse((child) => {
+                if (child.isMesh) {
+                  if (child.geometry) child.geometry.dispose();
+                  if (child.material) {
+                    if (Array.isArray(child.material)) {
+                      child.material.forEach((m) => m && m.dispose && m.dispose());
+                    } else if (child.material.dispose) {
+                      child.material.dispose();
+                    }
+                  }
+                }
+              });
+
+              resolve(dataUrl);
+            } catch (err) {
+              console.error('[PropHotbar] Error rendering thumbnail for', modelPath, err);
+              resolve(null);
+            } finally {
+              renderDone();
+            }
+          });
+        }).catch(() => {
+          resolve(null);
+        });
+      },
+      undefined,
+      (err) => {
+        console.warn('[PropHotbar] Failed to load model for thumbnail:', modelPath, err);
+        resolve(null);
+      }
+    );
+  });
+
+  propThumbnailPromises.set(modelPath, promise);
+  return promise;
+}
+
+function isPropHotbarActive() {
+  if (!hasJoined || !amAlive || myRole !== 'prop' || matchState !== 'playing') {
+    return false;
+  }
+  if (mainMenu && !mainMenu.classList.contains('hidden')) return false;
+  if (deathScreen && !deathScreen.classList.contains('hidden')) return false;
+  if (matchOverOverlay && !matchOverOverlay.classList.contains('hidden')) return false;
+  return true;
+}
+
+function updateDisguiseHotbarVisibility() {
+  const container = document.getElementById('propHotbarContainer');
+  if (!container) return;
+  const active = isPropHotbarActive();
+  if (active !== lastPropHotbarActive) {
+    lastPropHotbarActive = active;
+    container.classList.toggle('hidden', !active);
+    if (active) {
+      if (currentDisguiseProps.length === 0) {
+        setDisguiseProps(DEFAULT_FALLBACK_DISGUISE_PROPS);
+      } else {
+        renderDisguiseHotbar();
+      }
+    }
+  }
+}
+
+function setDisguiseProps(props) {
+  if (!Array.isArray(props) || props.length === 0) return;
+  currentDisguiseProps = props;
+  if (selectedDisguisePropIndex < 0 || selectedDisguisePropIndex >= currentDisguiseProps.length) {
+    selectedDisguisePropIndex = 0;
+  }
+  if (selectedDisguisePropIndex >= 0 && currentDisguiseProps[selectedDisguisePropIndex]) {
+    selectedDisguiseProp = currentDisguiseProps[selectedDisguisePropIndex];
+    window.selectedDisguiseProp = selectedDisguiseProp;
+    currentDisguisePage = Math.floor(selectedDisguisePropIndex / PROPS_PER_PAGE);
+  } else {
+    selectedDisguiseProp = null;
+    window.selectedDisguiseProp = null;
+    currentDisguisePage = 0;
+  }
+  renderDisguiseHotbar();
+  lastPropHotbarActive = null;
+  updateDisguiseHotbarVisibility();
+
+  props.forEach((p) => {
+    if (p && p.modelPath) generatePropThumbnail(p.modelPath);
+  });
+}
+
+function selectPropByIndex(index) {
+  if (!currentDisguiseProps || index < 0 || index >= currentDisguiseProps.length) return;
+  selectedDisguisePropIndex = index;
+  currentDisguisePage = Math.floor(selectedDisguisePropIndex / PROPS_PER_PAGE);
+  selectedDisguiseProp = currentDisguiseProps[selectedDisguisePropIndex];
+  window.selectedDisguiseProp = selectedDisguiseProp;
+  renderDisguiseHotbar();
+}
+
+function cycleDisguiseProp(direction = 1) {
+  if (!currentDisguiseProps || currentDisguiseProps.length === 0) {
+    setDisguiseProps(DEFAULT_FALLBACK_DISGUISE_PROPS);
+  }
+  if (!currentDisguiseProps || currentDisguiseProps.length === 0) return;
+
+  if (selectedDisguisePropIndex < 0) {
+    selectedDisguisePropIndex = 0;
+  } else {
+    selectedDisguisePropIndex = (selectedDisguisePropIndex + direction + currentDisguiseProps.length) % currentDisguiseProps.length;
+  }
+  currentDisguisePage = Math.floor(selectedDisguisePropIndex / PROPS_PER_PAGE);
+  selectedDisguiseProp = currentDisguiseProps[selectedDisguisePropIndex];
+  window.selectedDisguiseProp = selectedDisguiseProp;
+  renderDisguiseHotbar();
+}
+
+function renderDisguiseHotbar() {
+  const container = document.getElementById('propHotbarContainer');
+  if (!container) return;
+  const nameEl = document.getElementById('propHotbarName');
+  const pageLabelEl = document.getElementById('propHotbarPageLabel');
+
+  const totalProps = currentDisguiseProps.length;
+  const totalPages = Math.max(1, Math.ceil(totalProps / PROPS_PER_PAGE));
+  if (currentDisguisePage >= totalPages) currentDisguisePage = 0;
+
+  if (pageLabelEl) {
+    pageLabelEl.textContent = `${currentDisguisePage + 1} / ${totalPages}`;
+  }
+  if (nameEl) {
+    nameEl.textContent = selectedDisguiseProp ? selectedDisguiseProp.name : '—';
+  }
+  const hintEl = document.getElementById('propHotbarHint');
+  if (hintEl) {
+    hintEl.textContent = 'Tab: Select | Right-Click: Disguise | R: Normal Skin';
+  }
+
+  const boxes = container.querySelectorAll('.prop-hotbar-box');
+  const startIndex = currentDisguisePage * PROPS_PER_PAGE;
+
+  boxes.forEach((box, i) => {
+    const propIndex = startIndex + i;
+    const prop = currentDisguiseProps[propIndex];
+    const img = box.querySelector('img');
+    const slotIdx = box.querySelector('.slot-index');
+
+    if (prop) {
+      box.classList.remove('empty');
+      if (slotIdx) slotIdx.textContent = (i + 1);
+      box.title = prop.name;
+      const isSelected = (propIndex === selectedDisguisePropIndex);
+      box.classList.toggle('selected', isSelected);
+
+      if (prop.modelPath) {
+        box.dataset.currentPath = prop.modelPath;
+        const cached = propThumbnailCache.get(prop.modelPath);
+        if (cached && img) {
+          img.src = cached;
+          img.style.display = 'block';
+        } else {
+          if (img) img.style.display = 'none';
+          generatePropThumbnail(prop.modelPath).then((url) => {
+            if (box.dataset.currentPath === prop.modelPath && img && url) {
+              img.src = url;
+              img.style.display = 'block';
+            }
+          });
+        }
+      } else if (img) {
+        img.style.display = 'none';
+      }
+    } else {
+      box.classList.add('empty');
+      box.classList.remove('selected');
+      box.removeAttribute('title');
+      box.dataset.currentPath = '';
+      if (slotIdx) slotIdx.textContent = '';
+      if (img) {
+        img.style.display = 'none';
+        img.removeAttribute('src');
+      }
+    }
+  });
+}
+
+function initPropHotbar() {
+  const container = document.getElementById('propHotbarContainer');
+  if (!container) return;
+  let hintEl = document.getElementById('propHotbarHint');
+  if (!hintEl) {
+    const header = document.getElementById('propHotbarHeader');
+    hintEl = document.createElement('div');
+    hintEl.id = 'propHotbarHint';
+    hintEl.className = 'hotbar-control-hint';
+    hintEl.textContent = 'Tab: Select | Right-Click: Disguise | R: Normal Skin';
+    if (header) {
+      const pageLabel = document.getElementById('propHotbarPageLabel');
+      if (pageLabel) {
+        header.insertBefore(hintEl, pageLabel);
+      } else {
+        header.appendChild(hintEl);
+      }
+    } else {
+      const boxes = document.getElementById('propHotbarBoxes');
+      if (boxes) container.insertBefore(hintEl, boxes);
+      else container.appendChild(hintEl);
+    }
+  } else {
+    hintEl.textContent = 'Tab: Select | Right-Click: Disguise | R: Normal Skin';
+  }
+  const boxes = container.querySelectorAll('.prop-hotbar-box');
+  boxes.forEach((box, i) => {
+    box.addEventListener('click', () => {
+      const targetIndex = currentDisguisePage * PROPS_PER_PAGE + i;
+      if (currentDisguiseProps && targetIndex < currentDisguiseProps.length) {
+        selectPropByIndex(targetIndex);
+      }
+    });
+  });
+}
+
 function updateWeaponHud() {
   if (!weaponHud) return;
   const isHunter = myRole === 'hunter';
@@ -6530,6 +7837,7 @@ function resetCombatState() {
   if (hunterRegenIcon) hunterRegenIcon.classList.add('hidden');
   if (propHealIndicator) propHealIndicator.classList.add('hidden');
   updateWeaponHud();
+  updateDisguiseHotbarVisibility();
 }
 
 function tryToggleDisguise() {
@@ -6543,7 +7851,7 @@ function tryToggleDisguise() {
 }
 
 function updateMovement() {
-  if (isDisguised || !amAlive || !hasJoined || !players[myId]) return;
+  if (!amAlive || !hasJoined || !players[myId]) return;
   let moveForward = 0, moveRight = 0;
   if (keys.w) moveForward += 1; if (keys.s) moveForward -= 1;
   if (keys.d) moveRight += 1; if (keys.a) moveRight -= 1;
@@ -6571,8 +7879,9 @@ function updateMovement() {
 }
 
 function updateVerticalPhysics(dt) {
-  if (!camera || !hasJoined || !amAlive || isDisguised || !players[myId]) return;
+  if (!camera || !hasJoined || !amAlive || !players[myId]) return;
   updateFloorHeight(dt);
+  updatePropEyeHeight(dt);
   if (keys.space && isGrounded) { velocityY = JUMP_VELOCITY; isGrounded = false; }
   velocityY -= GRAVITY * dt; jumpOffset += velocityY * dt;
   if (jumpOffset <= 0) { jumpOffset = 0; velocityY = 0; isGrounded = true; }
@@ -6596,7 +7905,7 @@ function updateVerticalPhysics(dt) {
 }
 
 function updateFootsteps(dt) {
-  if (!hasJoined || !amAlive || isDisguised) return;
+  if (!hasJoined || !amAlive) return;
 
   const isMoving = keys.w || keys.a || keys.s || keys.d;
 
@@ -6677,7 +7986,21 @@ function updateCrouch(dt) {
   if (Math.abs(crouchAmount - target) < 0.0005) crouchAmount = target;
 }
 
-function getCurrentEyeHeight() { return PLAYER_EYE_HEIGHT - (PLAYER_EYE_HEIGHT - CROUCH_EYE_HEIGHT) * crouchAmount; }
+export function updatePropEyeHeight(dt) {
+  const target = (myRole === 'prop' && isDisguised) ? propTargetEyeHeight : STANDING_EYE_HEIGHT;
+  const lerpFactor = 1 - Math.exp(-8.0 * dt);
+  currentPropEyeHeight = THREE.MathUtils.lerp(currentPropEyeHeight, target, lerpFactor);
+  if (Math.abs(currentPropEyeHeight - target) < 0.001) {
+    currentPropEyeHeight = target;
+  }
+}
+window.updatePropEyeHeight = updatePropEyeHeight;
+
+function getCurrentEyeHeight() {
+  const baseEyeHeight = currentPropEyeHeight;
+  const crouchEye = baseEyeHeight * 0.5;
+  return baseEyeHeight - (baseEyeHeight - crouchEye) * crouchAmount;
+}
 
 function updateAimDownSights(dt) {
   if (!camera) return;
@@ -6708,7 +8031,8 @@ function emitMoveIfChanged() {
       Math.abs(py - lastSentY) > 0.001 ||
       Math.abs(pz - lastSentZ) > 0.001 ||
       yawChanged) {
-    socket.emit('playerMove', { x: px, y: py, z: pz, rotation: yaw, yaw: yaw, isMoving: isMoving });
+    const groundY = (typeof smoothedFloorHeight === 'number') ? (smoothedFloorHeight + jumpOffset) : Math.max(0, py - getCurrentEyeHeight());
+    socket.emit('playerMove', { x: px, y: py, z: pz, groundY: groundY, rotation: yaw, yaw: yaw, isMoving: isMoving });
     lastSentX = px; lastSentY = py; lastSentZ = pz; lastSentYaw = yaw;
   }
 }
@@ -6973,6 +8297,7 @@ function animate() {
   updateAimDownSights(dt); updateCrouch(dt); updateHealProgress(); updateReload();
   updateDamageFlash(); updateDisguiseNotification(); updateMeleeIndicator(); updateTracers();
   updateDayNightCycle(dt); updateFountain(dt);
+  updateDisguiseHotbarVisibility();
 
   if (renderer && scene && camera) renderer.render(scene, camera);
   if (hasJoined && amAlive) drawMinimap();
@@ -6998,6 +8323,7 @@ async function start() {
     socket = io(socketUrl);
     attachSocketListeners();
     initStarterSelection();
+    initPropHotbar();
 
     socket.emit('requestWallet', persistentPlayerId);
     animate();
