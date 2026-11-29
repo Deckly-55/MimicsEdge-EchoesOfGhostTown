@@ -1837,27 +1837,6 @@ function createZoneVisuals(zone) {
   makeShieldWall(depth, zone.minX, centerZ, Math.PI / 2);
   makeShieldWall(depth, zone.maxX, centerZ, Math.PI / 2);
 
-  const canvas = document.createElement('canvas');
-  canvas.width = 1600;
-  canvas.height = 220;
-  const ctx = canvas.getContext('2d');
-  ctx.clearRect(0, 0, canvas.width, canvas.height);
-  ctx.fillStyle = 'rgba(5,20,35,0.78)';
-  ctx.fillRect(10, 10, 1580, 200);
-  ctx.strokeStyle = '#00ffff';
-  ctx.lineWidth = 8;
-  ctx.strokeRect(10, 10, 1580, 200);
-  ctx.fillStyle = '#ffffff';
-  ctx.font = 'bold 72px Arial';
-  ctx.textAlign = 'center';
-  ctx.textBaseline = 'middle';
-  ctx.fillText(zone.name, 800, 110);
-  const signTexture = new THREE.CanvasTexture(canvas);
-  signTexture.colorSpace = THREE.SRGBColorSpace;
-  const sign = new THREE.Sprite(new THREE.SpriteMaterial({ map: signTexture, transparent: true, depthTest: false }));
-  sign.position.set(centerX, 260, centerZ);
-  sign.scale.set(Math.min(1400, Math.max(340, width * 0.7)), 193, 1);
-  zoneVisualGroup.add(sign);
   scene.add(zoneVisualGroup);
 }
 
@@ -2121,6 +2100,13 @@ function initThree() {
       // Refresh world matrices so getWorldPosition() returns final coordinates.
       myCustomMap.updateMatrixWorld(true);
       inspectMapPropSizes(myCustomMap);
+
+      // Hide any baked floating banner/sign mesh if present in oldCityCenterMap.glb
+      myCustomMap.traverse((node) => {
+        if (node.name && (/banner/i.test(node.name) || (/sign/i.test(node.name) && /city|center|old/i.test(node.name)))) {
+          node.visible = false;
+        }
+      });
 
       const pos = new THREE.Vector3();
       let discovered = 0;
