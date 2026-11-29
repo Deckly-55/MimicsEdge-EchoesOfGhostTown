@@ -1650,6 +1650,12 @@ let lobbyBloodMoon = null;
 let lobbyRitualLight = null;
 let lobbyRitualFlare = 0.0;
 let lobbyFlamesList = [];
+let lobbyRisingHandsGroup = null;
+let lobbyRisingHandsList = [];
+let lobbyLastPlayerInRitual = false;
+let lobbyLastLocalInRitual = false;
+let lobbyLastZombieRoarTime = -999;
+let activeLobbyRoarState = null;
 let crateTemplate = null;
 let ghoulTemplate = null;
 let npcMixers = {};
@@ -2737,6 +2743,7 @@ function updateLobbyTreeHandModel(dt) {
   if (!lobbyComputerGroup) return;
 
   const time = performance.now() * 0.001;
+  const handTime = performance.now() * 0.0005;
 
   // Check if host is within interaction range (where "Press [F] to Customize Match Settings" triggers)
   let hostInProximity = Boolean(hasJoined && myIsHost && Math.hypot(localX - LOBBY_COMPUTER_X, localZ - LOBBY_COMPUTER_Z) <= LOBBY_COMPUTER_INTERACT_DISTANCE);
@@ -2764,12 +2771,12 @@ function updateLobbyTreeHandModel(dt) {
     const { swayGroup, fingerJoints } = lobbyHandState;
     if (swayGroup) {
       // Idle slow sway
-      const idleZ = Math.sin(time * 0.65) * 0.038;
-      const idleX = Math.cos(time * 0.48) * 0.032;
-      // Frantic erratic wrist jerks
-      const jerkZ = Math.sin(time * 11.5) * 0.18 + Math.sin(time * 24.3) * 0.11 + (Math.sin(time * 35.0) > 0.5 ? 0.15 : -0.08);
-      const jerkX = Math.cos(time * 9.8) * 0.16 + Math.cos(time * 21.7) * 0.10 + (Math.cos(time * 31.0) > 0.5 ? -0.14 : 0.06);
-      const jerkY = Math.sin(time * 13.2) * 0.16 + (Math.sin(time * 28.0) > 0.6 ? 0.10 : -0.10);
+      const idleZ = Math.sin(handTime * 0.65) * 0.038;
+      const idleX = Math.cos(handTime * 0.48) * 0.032;
+      // Frantic erratic wrist jerks (slowed down ~50% for tense, creepy unnatural movement)
+      const jerkZ = Math.sin(handTime * 5.8) * 0.18 + Math.sin(handTime * 12.2) * 0.11 + (Math.sin(handTime * 17.5) > 0.5 ? 0.15 : -0.08);
+      const jerkX = Math.cos(handTime * 4.9) * 0.16 + Math.cos(handTime * 10.8) * 0.10 + (Math.cos(handTime * 15.5) > 0.5 ? -0.14 : 0.06);
+      const jerkY = Math.sin(handTime * 6.6) * 0.16 + (Math.sin(handTime * 14.0) > 0.6 ? 0.10 : -0.10);
 
       swayGroup.rotation.z = idleZ * (1 - lobbyHandAgitation) + jerkZ * lobbyHandAgitation;
       swayGroup.rotation.x = idleX * (1 - lobbyHandAgitation) + jerkX * lobbyHandAgitation;
@@ -2781,15 +2788,15 @@ function updateLobbyTreeHandModel(dt) {
 
       // Index finger
       if (fj.index) {
-        const idleRotX = fj.index.baseRotX + Math.sin(time * 1.3) * 0.07 + (Math.sin(time * 3.7) > 0.86 ? 0.09 : 0);
-        const franticRotX = fj.index.baseRotX - 0.55 + Math.sin(time * 19.0) * 0.42 + Math.cos(time * 37.0) * 0.22;
-        const franticRotZ = fj.index.baseRotZ + Math.sin(time * 26.0) * 0.15;
+        const idleRotX = fj.index.baseRotX + Math.sin(handTime * 0.98) * 0.07 + (Math.sin(handTime * 2.8) > 0.86 ? 0.09 : 0);
+        const franticRotX = fj.index.baseRotX - 0.55 + Math.sin(handTime * 9.5) * 0.42 + Math.cos(handTime * 18.5) * 0.22;
+        const franticRotZ = fj.index.baseRotZ + Math.sin(handTime * 13.0) * 0.15;
         fj.index.base.rotation.x = idleRotX * (1 - ag) + franticRotX * ag;
         fj.index.base.rotation.z = fj.index.baseRotZ * (1 - ag) + franticRotZ * ag;
         if (fj.index.subJoints) {
           fj.index.subJoints.forEach((j, idx) => {
             const idleSub = -0.22;
-            const franticSub = -0.58 + Math.sin(time * 20.0 + idx * 1.2) * 0.45;
+            const franticSub = -0.58 + Math.sin(handTime * 10.0 + idx * 1.2) * 0.45;
             j.rotation.x = idleSub * (1 - ag) + franticSub * ag;
           });
         }
@@ -2797,13 +2804,13 @@ function updateLobbyTreeHandModel(dt) {
 
       // Middle finger
       if (fj.middle) {
-        const idleRotX = fj.middle.baseRotX + Math.cos(time * 1.1) * 0.06;
-        const franticRotX = fj.middle.baseRotX - 0.60 + Math.cos(time * 17.5) * 0.45 + Math.sin(time * 33.0) * 0.20;
+        const idleRotX = fj.middle.baseRotX + Math.cos(handTime * 0.82) * 0.06;
+        const franticRotX = fj.middle.baseRotX - 0.60 + Math.cos(handTime * 8.8) * 0.45 + Math.sin(handTime * 16.5) * 0.20;
         fj.middle.base.rotation.x = idleRotX * (1 - ag) + franticRotX * ag;
         if (fj.middle.subJoints) {
           fj.middle.subJoints.forEach((j, idx) => {
             const idleSub = -0.22;
-            const franticSub = -0.62 + Math.cos(time * 18.0 + idx * 1.1) * 0.46;
+            const franticSub = -0.62 + Math.cos(handTime * 9.0 + idx * 1.1) * 0.46;
             j.rotation.x = idleSub * (1 - ag) + franticSub * ag;
           });
         }
@@ -2811,13 +2818,13 @@ function updateLobbyTreeHandModel(dt) {
 
       // Ring finger
       if (fj.ring) {
-        const idleRotX = fj.ring.baseRotX + Math.sin(time * 1.5 + 1.2) * 0.08;
-        const franticRotX = fj.ring.baseRotX - 0.58 + Math.sin(time * 21.0 + 1.2) * 0.44 + Math.cos(time * 41.0) * 0.18;
+        const idleRotX = fj.ring.baseRotX + Math.sin(handTime * 1.12 + 1.2) * 0.08;
+        const franticRotX = fj.ring.baseRotX - 0.58 + Math.sin(handTime * 10.5 + 1.2) * 0.44 + Math.cos(handTime * 20.5) * 0.18;
         fj.ring.base.rotation.x = idleRotX * (1 - ag) + franticRotX * ag;
         if (fj.ring.subJoints) {
           fj.ring.subJoints.forEach((j, idx) => {
             const idleSub = -0.22;
-            const franticSub = -0.56 + Math.sin(time * 22.0 + idx * 1.3) * 0.44;
+            const franticSub = -0.56 + Math.sin(handTime * 11.0 + idx * 1.3) * 0.44;
             j.rotation.x = idleSub * (1 - ag) + franticSub * ag;
           });
         }
@@ -2825,13 +2832,13 @@ function updateLobbyTreeHandModel(dt) {
 
       // Pinky finger
       if (fj.pinky) {
-        const idleRotX = fj.pinky.baseRotX + Math.sin(time * 1.9) * 0.09 + (Math.cos(time * 4.1) > 0.84 ? 0.11 : 0);
-        const franticRotX = fj.pinky.baseRotX - 0.52 + Math.cos(time * 23.0) * 0.48 + (Math.sin(time * 45.0) > 0.4 ? 0.25 : -0.15);
+        const idleRotX = fj.pinky.baseRotX + Math.sin(handTime * 1.42) * 0.09 + (Math.cos(handTime * 3.1) > 0.84 ? 0.11 : 0);
+        const franticRotX = fj.pinky.baseRotX - 0.52 + Math.cos(handTime * 11.5) * 0.48 + (Math.sin(handTime * 22.5) > 0.4 ? 0.25 : -0.15);
         fj.pinky.base.rotation.x = idleRotX * (1 - ag) + franticRotX * ag;
         if (fj.pinky.subJoints) {
           fj.pinky.subJoints.forEach((j, idx) => {
             const idleSub = -0.22;
-            const franticSub = -0.54 + Math.cos(time * 24.0 + idx * 1.2) * 0.42;
+            const franticSub = -0.54 + Math.cos(handTime * 12.0 + idx * 1.2) * 0.42;
             j.rotation.x = idleSub * (1 - ag) + franticSub * ag;
           });
         }
@@ -2839,15 +2846,15 @@ function updateLobbyTreeHandModel(dt) {
 
       // Thumb
       if (fj.thumb) {
-        const idleRotZ = fj.thumb.baseRotZ + Math.sin(time * 0.95) * 0.06;
-        const franticRotZ = fj.thumb.baseRotZ + Math.sin(time * 15.0) * 0.35;
-        const franticRotX = fj.thumb.baseRotX - 0.40 + Math.cos(time * 18.0) * 0.32;
+        const idleRotZ = fj.thumb.baseRotZ + Math.sin(handTime * 0.71) * 0.06;
+        const franticRotZ = fj.thumb.baseRotZ + Math.sin(handTime * 7.5) * 0.35;
+        const franticRotX = fj.thumb.baseRotX - 0.40 + Math.cos(handTime * 9.0) * 0.32;
         fj.thumb.base.rotation.z = idleRotZ * (1 - ag) + franticRotZ * ag;
         fj.thumb.base.rotation.x = fj.thumb.baseRotX * (1 - ag) + franticRotX * ag;
         if (fj.thumb.subJoints) {
           fj.thumb.subJoints.forEach((j, idx) => {
             const idleSub = -0.22;
-            const franticSub = -0.50 + Math.sin(time * 16.0 + idx * 1.1) * 0.38;
+            const franticSub = -0.50 + Math.sin(handTime * 8.0 + idx * 1.1) * 0.38;
             j.rotation.x = idleSub * (1 - ag) + franticSub * ag;
           });
         }
@@ -3955,6 +3962,577 @@ function createLobbyBloodMoon(cx, cz) {
   return moonGroup;
 }
 
+// ----------------------------------------------------------------------------
+// LOBBY RISING SKELETON & ZOMBIE HANDS (Ritual Circle & Grave Mounds)
+// ----------------------------------------------------------------------------
+
+function createLobbyRisingHandMesh(isZombie, mats, geos) {
+  const root = new THREE.Group();
+  root.visible = false;
+
+  const fleshMat = isZombie ? mats.zombieFlesh : mats.bone;
+  const jointMat = isZombie ? mats.jointFlesh : mats.bone;
+  const clawMat = mats.claw;
+
+  // Forearm cylinder / bones
+  const forearmGeo = isZombie ? geos.zombieForearm : geos.skeletonForearm;
+  const forearmMesh = new THREE.Mesh(forearmGeo, fleshMat);
+  forearmMesh.castShadow = false;
+  forearmMesh.receiveShadow = false;
+  root.add(forearmMesh);
+
+  // Wrist Group (jitter and sway pivot at top of forearm y = 3.2)
+  const wristGroup = new THREE.Group();
+  wristGroup.position.set(0, 3.2, 0);
+  root.add(wristGroup);
+
+  // Wrist ragged collar
+  const collarMesh = new THREE.Mesh(geos.wristCollar, jointMat);
+  collarMesh.castShadow = false;
+  collarMesh.receiveShadow = false;
+  wristGroup.add(collarMesh);
+
+  // Palm
+  const palmMesh = new THREE.Mesh(geos.palm, fleshMat);
+  palmMesh.position.set(0, 0.22, 0);
+  palmMesh.castShadow = false;
+  palmMesh.receiveShadow = false;
+  wristGroup.add(palmMesh);
+
+  // 4 clawed fingers reaching upward
+  const fingerConfigs = [
+    { name: 'thumb',  x: -0.44, y: 0.42, z: 0.12,  baseRotZ: 0.45,  baseRotX: -0.22 },
+    { name: 'index',  x: -0.26, y: 1.22, z: 0.02,  baseRotZ: 0.08,  baseRotX: -0.32 },
+    { name: 'middle', x:  0.02, y: 1.32, z: 0.00,  baseRotZ: 0.00,  baseRotX: -0.30 },
+    { name: 'ring',   x:  0.28, y: 1.18, z: -0.04, baseRotZ: -0.12, baseRotX: -0.34 }
+  ];
+
+  const fingers = [];
+  fingerConfigs.forEach(fc => {
+    const fingerBase = new THREE.Group();
+    fingerBase.position.set(fc.x, fc.y, fc.z);
+    fingerBase.rotation.set(fc.baseRotX, 0, fc.baseRotZ);
+
+    const p1 = new THREE.Mesh(geos.fingerBase, fleshMat);
+    p1.castShadow = false;
+    p1.receiveShadow = false;
+    fingerBase.add(p1);
+
+    const subJoint = new THREE.Group();
+    subJoint.position.set(0, 0.65, 0);
+    subJoint.rotation.x = -0.25;
+
+    const p2 = new THREE.Mesh(geos.fingerTip, fleshMat);
+    p2.castShadow = false;
+    p2.receiveShadow = false;
+    subJoint.add(p2);
+
+    const claw = new THREE.Mesh(geos.claw, clawMat);
+    claw.position.set(0, 0.55, 0);
+    claw.rotation.x = -0.2;
+    claw.castShadow = false;
+    claw.receiveShadow = false;
+    subJoint.add(claw);
+
+    fingerBase.add(subJoint);
+    wristGroup.add(fingerBase);
+
+    fingers.push({
+      joint: fingerBase,
+      subJoint: subJoint,
+      baseRotX: fc.baseRotX,
+      baseRotZ: fc.baseRotZ,
+      subBaseRotX: -0.25
+    });
+  });
+
+  return { root, wristGroup, fingers };
+}
+
+function buildLobbyRisingHands(group, cx, cz) {
+  lobbyRisingHandsGroup = new THREE.Group();
+  lobbyRisingHandsGroup.name = 'lobbyRisingHands';
+  lobbyRisingHandsList = [];
+
+  // Shared low-poly materials (rough matte bone & decayed flesh, flatShading: true)
+  const boneMat = new THREE.MeshStandardMaterial({
+    color: 0xd6cfbd, // pale bone
+    roughness: 0.88,
+    metalness: 0.05,
+    flatShading: true
+  });
+  const zombieFleshMat = new THREE.MeshStandardMaterial({
+    color: 0x546652, // decayed greenish-gray
+    roughness: 0.85,
+    metalness: 0.04,
+    flatShading: true
+  });
+  const jointFleshMat = new THREE.MeshStandardMaterial({
+    color: 0x3d1c1c, // dark necrotic flesh/blood
+    roughness: 0.85,
+    flatShading: true
+  });
+  const clawMat = new THREE.MeshStandardMaterial({
+    color: 0x222622, // dark claw nails
+    roughness: 0.65,
+    metalness: 0.15,
+    flatShading: true
+  });
+  const mats = { bone: boneMat, zombieFlesh: zombieFleshMat, jointFlesh: jointFleshMat, claw: clawMat };
+
+  // Shared low-poly geometries (CylinderGeometry, BoxGeometry, ConeGeometry)
+  const zombieForearm = new THREE.CylinderGeometry(0.34, 0.46, 3.2, 5);
+  zombieForearm.translate(0, 1.6, 0);
+
+  // Skeleton forearm: double bone (radius + ulna)
+  const b1 = new THREE.CylinderGeometry(0.14, 0.16, 3.2, 4);
+  b1.translate(-0.18, 1.6, 0);
+  const b2 = new THREE.CylinderGeometry(0.12, 0.14, 3.2, 4);
+  b2.translate(0.18, 1.6, 0);
+  const skeletonForearm = mergeBufferGeometries([b1, b2]);
+
+  const wristCollar = new THREE.CylinderGeometry(0.38, 0.44, 0.35, 5);
+  wristCollar.translate(0, 0.17, 0);
+
+  const palm = new THREE.BoxGeometry(0.9, 1.0, 0.4);
+  palm.translate(0, 0.5, 0);
+
+  const fingerBase = new THREE.BoxGeometry(0.2, 0.65, 0.2);
+  fingerBase.translate(0, 0.325, 0);
+
+  const fingerTip = new THREE.BoxGeometry(0.16, 0.55, 0.16);
+  fingerTip.translate(0, 0.275, 0);
+
+  const claw = new THREE.ConeGeometry(0.13, 0.45, 4);
+  claw.translate(0, 0.225, 0);
+
+  const geos = {
+    zombieForearm,
+    skeletonForearm,
+    wristCollar,
+    palm,
+    fingerBase,
+    fingerTip,
+    claw
+  };
+
+  // 8 hand definitions: 4 around center ritual circle, 4 from grave mounds
+  const handConfigs = [
+    // 4 Hands around center ritual circle (radius ~48-51, keeping spawn walkway [-2.81, -1.69] clear)
+    {
+      isZombie: false, // Pale bone skeleton
+      x: cx + Math.cos(-0.85) * 49,
+      z: cz + Math.sin(-0.85) * 49,
+      baseY: 0.35,
+      rotY: -0.85 + Math.PI,
+      tiltX: 0.14,
+      tiltZ: -0.08,
+      staggerDelay: 0.00,
+      phase: 0.0
+    },
+    {
+      isZombie: true, // Decayed greenish-gray zombie
+      x: cx + Math.cos(0.12) * 51,
+      z: cz + Math.sin(0.12) * 51,
+      baseY: 0.35,
+      rotY: 0.12 + Math.PI,
+      tiltX: -0.08,
+      tiltZ: 0.16,
+      staggerDelay: 0.14,
+      phase: 1.6
+    },
+    {
+      isZombie: false, // Pale bone skeleton
+      x: cx + Math.cos(1.35) * 48,
+      z: cz + Math.sin(1.35) * 48,
+      baseY: 0.35,
+      rotY: 1.35 + Math.PI,
+      tiltX: -0.16,
+      tiltZ: -0.06,
+      staggerDelay: 0.05,
+      phase: 3.2
+    },
+    {
+      isZombie: true, // Decayed greenish-gray zombie
+      x: cx + Math.cos(2.45) * 50,
+      z: cz + Math.sin(2.45) * 50,
+      baseY: 0.35,
+      rotY: 2.45 + Math.PI,
+      tiltX: 0.10,
+      tiltZ: 0.14,
+      staggerDelay: 0.22,
+      phase: 4.8
+    },
+
+    // 4 Hands placed directly inside the raised soil mounds of 4 existing lobby graves (graveDefs)
+    // 1. North Grave (arch tombstone at cx+30, cz-130, moundDirZ: 1) -> mound at (cx+30, cz-126)
+    {
+      isZombie: true, // Decayed greenish-gray zombie
+      x: cx + 30,
+      z: cz - 126,
+      baseY: 0.55,
+      rotY: 0.15,
+      tiltX: 0.12,
+      tiltZ: -0.05,
+      staggerDelay: 0.09,
+      phase: 0.8
+    },
+    // 2. South Grave (stone cross at cx-25, cz+135, moundDirZ: -1) -> mound at (cx-25, cz+131)
+    {
+      isZombie: false, // Pale bone skeleton
+      x: cx - 25,
+      z: cz + 131,
+      baseY: 0.55,
+      rotY: -0.20,
+      tiltX: -0.14,
+      tiltZ: 0.06,
+      staggerDelay: 0.31,
+      phase: 2.4
+    },
+    // 3. East Grave (chipped slab at cx+140, cz+20, moundDirX: -1) -> mound at (cx+136, cz+20)
+    {
+      isZombie: true, // Decayed greenish-gray zombie
+      x: cx + 136,
+      z: cz + 20,
+      baseY: 0.55,
+      rotY: -1.45,
+      tiltX: 0.06,
+      tiltZ: 0.14,
+      staggerDelay: 0.18,
+      phase: 4.0
+    },
+    // 4. West Grave (broken cross at cx-135, cz+30, moundDirX: 1) -> mound at (cx-131, cz+30)
+    {
+      isZombie: false, // Pale bone skeleton
+      x: cx - 131,
+      z: cz + 30,
+      baseY: 0.55,
+      rotY: 1.35,
+      tiltX: 0.12,
+      tiltZ: -0.16,
+      staggerDelay: 0.27,
+      phase: 5.4
+    }
+  ];
+
+  handConfigs.forEach(cfg => {
+    const hand = createLobbyRisingHandMesh(cfg.isZombie, mats, geos);
+    hand.root.position.set(cfg.x, cfg.baseY - 4.2, cfg.z);
+    hand.root.rotation.y = cfg.rotY;
+    hand.root.visible = false; // Initially buried underground
+
+    lobbyRisingHandsGroup.add(hand.root);
+
+    lobbyRisingHandsList.push({
+      root: hand.root,
+      wristGroup: hand.wristGroup,
+      fingers: hand.fingers,
+      baseX: cfg.x,
+      baseY: cfg.baseY,
+      baseZ: cfg.z,
+      rotY: cfg.rotY,
+      baseTiltX: cfg.tiltX,
+      baseTiltZ: cfg.tiltZ,
+      staggerDelay: cfg.staggerDelay,
+      delayTimer: 0.0,
+      emergeProgress: 0.0,
+      phase: cfg.phase
+    });
+  });
+
+  group.add(lobbyRisingHandsGroup);
+}
+
+// ----------------------------------------------------------------------------
+// ECHOING LOOPING ZOMBIE ROAR AUDIO (Lobby Only)
+// ----------------------------------------------------------------------------
+
+let lobbyZombieRoarBuffer = null;
+let lobbyZombieRoarLoadingPromise = null;
+
+function loadLobbyZombieRoarBuffer() {
+  if (lobbyZombieRoarBuffer) return Promise.resolve(lobbyZombieRoarBuffer);
+  if (lobbyZombieRoarLoadingPromise) return lobbyZombieRoarLoadingPromise;
+  const ctx = getAudioContext();
+  if (!ctx) return Promise.resolve(null);
+
+  lobbyZombieRoarLoadingPromise = (async () => {
+    try {
+      let res = await fetch('lobbyZombieRoar.mp3').catch(() => null);
+      if (!res || !res.ok) {
+        res = await fetch('public/lobbyZombieRoar.mp3').catch(() => null);
+      }
+      if (!res || !res.ok) {
+        res = await fetch('/lobbyZombieRoar.mp3').catch(() => null);
+      }
+      if (!res || !res.ok) {
+        throw new Error('Failed to fetch lobbyZombieRoar.mp3');
+      }
+      const arrayBuffer = await res.arrayBuffer();
+      const decoded = await ctx.decodeAudioData(arrayBuffer);
+      lobbyZombieRoarBuffer = decoded;
+      return decoded;
+    } catch (err) {
+      console.warn('[lobby-audio] Failed to load lobbyZombieRoar.mp3:', err);
+      return null;
+    } finally {
+      lobbyZombieRoarLoadingPromise = null;
+    }
+  })();
+  return lobbyZombieRoarLoadingPromise;
+}
+
+function getLobbyZombieTargetVolume() {
+  let s = (typeof window !== 'undefined' && window.__gameSettings) ? window.__gameSettings : null;
+  if (!s) {
+    try {
+      s = JSON.parse(localStorage.getItem('ghosttown_settings'));
+    } catch (e) {}
+  }
+  const isMuted = Boolean(s && s.muteAll);
+  if (isMuted) return 0;
+  const master = (s && typeof s.masterVolume === 'number') ? s.masterVolume : 100;
+  const masterVolFactor = Math.max(0, Math.min(1, master / 100));
+  return 0.45 * masterVolFactor;
+}
+
+function playLobbyZombieRoar() {
+  if (!isPlayerInLobbyArea()) return;
+  if (matchState !== 'waiting' && matchState !== undefined && matchState !== '') return;
+
+  const ctx = getAudioContext();
+  if (!ctx) return;
+  if (ctx.state === 'suspended') {
+    ctx.resume().catch(() => {});
+  }
+
+  const targetVol = getLobbyZombieTargetVolume();
+
+  // If already playing:
+  if (activeLobbyRoarState) {
+    // If it was currently fading out because players momentarily stepped out, reverse and fade back up
+    if (activeLobbyRoarState.isFadingOut) {
+      if (activeLobbyRoarState.stopTimeout) {
+        clearTimeout(activeLobbyRoarState.stopTimeout);
+        activeLobbyRoarState.stopTimeout = null;
+      }
+      activeLobbyRoarState.isFadingOut = false;
+      const now = ctx.currentTime;
+      const currentGain = Math.max(0.0001, activeLobbyRoarState.masterGain.gain.value);
+      activeLobbyRoarState.masterGain.gain.cancelScheduledValues(now);
+      activeLobbyRoarState.masterGain.gain.setValueAtTime(currentGain, now);
+      activeLobbyRoarState.masterGain.gain.linearRampToValueAtTime(Math.max(0.0001, targetVol), now + 0.6);
+    }
+    return;
+  }
+
+  // Load once if not ready
+  if (!lobbyZombieRoarBuffer) {
+    loadLobbyZombieRoarBuffer().then(buf => {
+      if (buf && isPlayerInLobbyArea() && (matchState === 'waiting' || matchState === undefined || matchState === '')) {
+        playLobbyZombieRoar();
+      }
+    });
+    return;
+  }
+
+  const now = ctx.currentTime;
+
+  // Master GainNode scaled by masterVolume and muteAll (~0.6s smooth fade in)
+  const masterGain = ctx.createGain();
+  masterGain.gain.setValueAtTime(0.0001, now);
+  masterGain.gain.linearRampToValueAtTime(Math.max(0.0001, targetVol), now + 0.6);
+
+  // AudioBufferSourceNode (loop = true)
+  const source = ctx.createBufferSource();
+  source.buffer = lobbyZombieRoarBuffer;
+  source.loop = true;
+
+  // Connect source to masterGain and dry path to destination
+  source.connect(masterGain);
+  masterGain.connect(ctx.destination);
+
+  // Graveyard echo chain: parallel tap into DelayNode (0.38s) -> BiquadFilterNode (lowpass, 1400Hz) -> feedback GainNode (0.42) looped back into DelayNode, with wet echo routed to ctx.destination
+  const delayNode = ctx.createDelay(2.0);
+  delayNode.delayTime.setValueAtTime(0.38, now);
+
+  const filterNode = ctx.createBiquadFilter();
+  filterNode.type = 'lowpass';
+  filterNode.frequency.setValueAtTime(1400, now);
+
+  const feedbackGain = ctx.createGain();
+  feedbackGain.gain.setValueAtTime(0.42, now);
+
+  masterGain.connect(delayNode);
+  delayNode.connect(filterNode);
+  filterNode.connect(feedbackGain);
+  feedbackGain.connect(delayNode);
+  filterNode.connect(ctx.destination);
+
+  source.start(now);
+
+  activeLobbyRoarState = {
+    ctx,
+    source,
+    masterGain,
+    delayNode,
+    filterNode,
+    feedbackGain,
+    isFadingOut: false,
+    stopTimeout: null
+  };
+}
+
+function stopLobbyZombieRoar() {
+  if (!activeLobbyRoarState) return;
+  if (activeLobbyRoarState.isFadingOut) return;
+
+  const state = activeLobbyRoarState;
+  state.isFadingOut = true;
+
+  const ctx = state.ctx;
+  const now = ctx.currentTime;
+  const fadeDuration = 1.2;
+
+  if (state.masterGain && state.masterGain.gain) {
+    const currentGain = Math.max(0.0001, state.masterGain.gain.value);
+    state.masterGain.gain.cancelScheduledValues(now);
+    state.masterGain.gain.setValueAtTime(currentGain, now);
+    state.masterGain.gain.linearRampToValueAtTime(0.0001, now + fadeDuration);
+  }
+
+  state.stopTimeout = setTimeout(() => {
+    try {
+      if (state.source) {
+        state.source.stop();
+        state.source.disconnect();
+      }
+      if (state.masterGain) {
+        state.masterGain.disconnect();
+      }
+    } catch (e) {}
+
+    // Allow echo tail in delay feedback loop to decay naturally (~2.5s) before disconnecting
+    setTimeout(() => {
+      try {
+        if (state.delayNode) state.delayNode.disconnect();
+        if (state.filterNode) state.filterNode.disconnect();
+        if (state.feedbackGain) state.feedbackGain.disconnect();
+      } catch (e) {}
+    }, 2500);
+
+    if (activeLobbyRoarState === state) {
+      activeLobbyRoarState = null;
+    }
+  }, fadeDuration * 1000);
+}
+
+// ----------------------------------------------------------------------------
+// STAGGERED ERUPTION & MENACING CLAWING ANIMATION (Lobby Only)
+// ----------------------------------------------------------------------------
+
+function updateLobbyRisingHands(dt) {
+  // Immediately return and hide group if player is outside lobby area
+  if (!isPlayerInLobbyArea()) {
+    if (lobbyRisingHandsGroup && lobbyRisingHandsGroup.visible) {
+      lobbyRisingHandsGroup.visible = false;
+    }
+    stopLobbyZombieRoar();
+    lobbyLastPlayerInRitual = false;
+    lobbyLastLocalInRitual = false;
+    return;
+  }
+
+  if (!lobbyRisingHandsGroup || !lobbyRisingHandsList || lobbyRisingHandsList.length === 0) return;
+  lobbyRisingHandsGroup.visible = true;
+
+  // Determine if local player or ANY player is inside ritual circle (radius <= 56)
+  const localInRitual = Boolean(hasJoined && Math.hypot(localX - LOBBY_COMPUTER_X, localZ - LOBBY_COMPUTER_Z) <= 56);
+  let playerInRitual = localInRitual;
+  if (!playerInRitual && players) {
+    for (const pid in players) {
+      const pl = players[pid];
+      if (!pl) continue;
+      const pm = playerMeshes[pid];
+      const px = pm ? pm.position.x : pl.x;
+      const pz = pm ? pm.position.z : pl.z;
+      if (px !== undefined && pz !== undefined) {
+        if (Math.hypot(px - LOBBY_COMPUTER_X, pz - LOBBY_COMPUTER_Z) <= 56) {
+          playerInRitual = true;
+          break;
+        }
+      }
+    }
+  }
+
+  // Playback behavior while isPlayerInLobbyArea() is true:
+  // Whenever any player is inside the 56-unit ritual circle, keep it playing nonstop.
+  // When all players step outside, smoothly fade down to 0 (~1.2s) and stop cleanly.
+  if (playerInRitual) {
+    playLobbyZombieRoar();
+  } else {
+    stopLobbyZombieRoar();
+  }
+
+  lobbyLastLocalInRitual = localInRitual;
+  lobbyLastPlayerInRitual = playerInRitual;
+
+  const handTime = performance.now() * 0.0005;
+  const safeDt = Math.min(dt || 0.016, 0.1);
+
+  for (let i = 0; i < lobbyRisingHandsList.length; i++) {
+    const h = lobbyRisingHandsList[i];
+    if (playerInRitual) {
+      h.delayTimer = Math.min(1.0, h.delayTimer + safeDt);
+      if (h.delayTimer >= h.staggerDelay) {
+        // Snap hands upward out of the soil
+        h.emergeProgress = Math.min(1.0, h.emergeProgress + safeDt * 4.6);
+      }
+    } else {
+      h.delayTimer = Math.max(0.0, h.delayTimer - safeDt * 2.2);
+      // Slowly drag hands back down into the soil until underground
+      h.emergeProgress = Math.max(0.0, h.emergeProgress - safeDt * 1.6);
+    }
+
+    // While buried (emergeProgress <= 0.01), hide mesh completely so GPU skips drawing
+    if (h.emergeProgress <= 0.01) {
+      h.root.visible = false;
+      h.root.position.y = h.baseY - 4.2;
+      continue;
+    }
+
+    h.root.visible = true;
+    // Smooth cubic ease out for vertical bursting motion
+    const easeY = 1.0 - Math.pow(1.0 - h.emergeProgress, 3);
+    h.root.position.y = (h.baseY - 4.2) + 4.2 * easeY;
+
+    // Menacing slow clawing animation (frequencies reduced ~50% to prevent jitter)
+    const ag = h.emergeProgress;
+    const t = handTime * 12.0 + h.phase;
+
+    // Erratic wrist jitter on rotation.x, rotation.z, and rotation.y
+    const jitterX = (Math.sin(t * 1.1) * 0.22 + Math.cos(t * 2.3) * 0.13) * ag;
+    const jitterZ = (Math.cos(t * 1.3) * 0.22 + Math.sin(t * 2.7) * 0.13) * ag;
+    const jitterY = Math.sin(t * 0.95) * 0.15 * ag;
+
+    h.wristGroup.rotation.x = h.baseTiltX + jitterX;
+    h.wristGroup.rotation.z = h.baseTiltZ + jitterZ;
+    h.wristGroup.rotation.y = jitterY;
+
+    // Creepy clawing finger curls (~50% slower frequencies)
+    for (let f = 0; f < h.fingers.length; f++) {
+      const finger = h.fingers[f];
+      const ft = handTime * 9.5 + h.phase + f * 1.4;
+      const curl = Math.sin(ft) * 0.38 + Math.cos(ft * 2.2) * 0.18;
+      finger.joint.rotation.x = finger.baseRotX - 0.45 * ag + curl * ag;
+      finger.joint.rotation.z = finger.baseRotZ + Math.sin(ft * 1.6) * 0.12 * ag;
+      if (finger.subJoint) {
+        finger.subJoint.rotation.x = finger.subBaseRotX - 0.52 * ag + Math.sin(ft + 0.9) * 0.42 * ag;
+      }
+    }
+  }
+}
+
 function createStagingLobbyVisuals() {
   if (!scene) return;
   const old = scene.getObjectByName('stagingLobbyVisuals'); if (old) scene.remove(old);
@@ -3964,6 +4542,11 @@ function createStagingLobbyVisuals() {
   lobbyFlamesList.length = 0;
   lobbyRitualLight = null;
   lobbyRitualFlare = 0.0;
+  lobbyRisingHandsGroup = null;
+  lobbyRisingHandsList = [];
+  lobbyLastPlayerInRitual = false;
+  lobbyLastLocalInRitual = false;
+  loadLobbyZombieRoarBuffer();
 
   // Single flat, unlit pitch-black ground plane extending well past outer dead trees into FogExp2 mist (zero FPS hit)
   const skirtMat = new THREE.MeshBasicMaterial({
@@ -3996,6 +4579,9 @@ function createStagingLobbyVisuals() {
 
   // 6 small stone fire pits in a circular ritual ring around the stump with wide walkway gap on spawn side
   buildLobbyRitualFirePits(group, cx, cz);
+
+  // 8 low-poly forearms + clawed hands (4 around ritual circle + 4 bursting out of grave mounds)
+  buildLobbyRisingHands(group, cx, cz);
 
   // Blood-Red Moon with subtle crimson halo visible high in the lobby night sky
   const bloodMoon = createLobbyBloodMoon(cx, cz);
@@ -10575,6 +11161,7 @@ function attachSocketListeners() {
   });
 
   socket.on('matchStarted', (data) => {
+    stopLobbyZombieRoar();
     hideMatchOver(); hideDeathScreen(); stopIntermissionCountdown(); closeHostSettings();
     matchState = data.state || 'playing';
     if (matchState !== 'waiting') {
@@ -11791,6 +12378,7 @@ function animate() {
   updateLobbyComputerInteraction();
   updateLobbyTreeHandModel(dt);
   updateLobbyFireFlames(dt);
+  updateLobbyRisingHands(dt);
 
   updateAimDownSights(dt); updateFirstPersonWeapon(dt); updateCrouch(dt); updateHealProgress(); updateReload();
   updateDamageFlash(); updateDisguiseNotification(); updateMeleeIndicator(); updateTracers();
