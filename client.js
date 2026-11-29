@@ -235,6 +235,23 @@ const LOBBY_COMPUTER_X = 50000;
 const LOBBY_COMPUTER_Z = 50000;
 const LOBBY_COMPUTER_INTERACT_DISTANCE = 60;
 const LOBBY_TRUNK_COLLISION_RADIUS = 8.6; // Reduced by ~12.2% from 9.8 to tightly hug trunk & inner root base
+const lobbyObstacleColliders = [
+  // 8 Weathered & broken graves (tombstones & crosses) - tightly hugging actual stone geometry
+  { x: 50030, z: 49870, radius: 2.3 }, // North grave (tall weathered arch)
+  { x: 49975, z: 50135, radius: 2.3 }, // South grave (tall weathered cross)
+  { x: 50140, z: 50020, radius: 2.3 }, // East grave (weathered chipped slab)
+  { x: 49865, z: 50030, radius: 2.3 }, // West grave (heavily broken cross)
+  { x: 49920, z: 49870, radius: 2.3 }, // North-West grave (heavily broken snapped slab)
+  { x: 50075, z: 49880, radius: 2.3 }, // North-East grave (weathered cross)
+  { x: 50060, z: 50130, radius: 2.3 }, // South-East grave (heavily broken diagonal slab)
+  { x: 50125, z: 49955, radius: 2.3 }, // East-North grave (weathered arch)
+  // 4 Inside dead tree trunks - tightly hugging trunk geometry
+  { x: 50125, z: 50120, radius: 2.4 }, // South-East tree
+  { x: 50120, z: 49885, radius: 2.4 }, // North-East tree
+  { x: 49880, z: 49890, radius: 2.4 }, // North-West tree
+  { x: 49870, z: 50115, radius: 2.4 }  // South-West tree
+];
+const LOBBY_OBSTACLE_COLLIDERS = lobbyObstacleColliders;
 const DEFAULT_PRIVATE_TIME_LIMIT = 300;
 
 let selectedTimeLimit = DEFAULT_PRIVATE_TIME_LIMIT;
@@ -1630,6 +1647,9 @@ let lobbyModelHovered = false;
 let lobbyGlowLight = null;
 let lobbyBloodMat = null;
 let lobbyBloodMoon = null;
+let lobbyRitualLight = null;
+let lobbyRitualFlare = 0.0;
+let lobbyFlamesList = [];
 let crateTemplate = null;
 let ghoulTemplate = null;
 let npcMixers = {};
@@ -1710,6 +1730,26 @@ function isPlayerInLobbyArea() {
   return false;
 }
 
+function restoreInGameFog() {
+  if (!scene) return;
+  const daylight = sunElevationToDaylight(Math.sin(clientTimeOfDay * Math.PI * 2));
+  const fogColor = new THREE.Color().copy(_sunColor.set(0xcde6c7)).lerp(NIGHT_FOG_COLOR, 1 - daylight);
+  const isProp = myRole === 'prop' && amAlive !== false;
+  const targetFar = isProp ? Number(window.__activePropFog || 200) : Number(window.__activeHunterFog || 550);
+  const targetNear = isProp ? Math.max(10, Math.round(targetFar * 0.2)) : Math.max(30, Math.round(targetFar * 0.25));
+
+  if (!scene.fog || !(scene.fog instanceof THREE.Fog)) {
+    scene.fog = new THREE.Fog(fogColor, targetNear, targetFar);
+  } else {
+    scene.fog.color.copy(fogColor);
+    scene.fog.near = targetNear;
+    scene.fog.far = targetFar;
+  }
+  if (typeof window.__updateRoleFog === 'function') {
+    try { window.__updateRoleFog(myRole, amAlive, matchState); } catch (e) {}
+  }
+}
+
 function updateDayNightCycle(dt) {
   if (!directionalLight || !hemisphereLight || !sunTarget) return;
 
@@ -1723,14 +1763,21 @@ function updateDayNightCycle(dt) {
   if (lobbyBloodMoon) {
     lobbyBloodMoon.visible = inLobby;
   }
+  const stagingVisuals = scene ? scene.getObjectByName('stagingLobbyVisuals') : null;
+  if (stagingVisuals) {
+    stagingVisuals.visible = inLobby;
+  }
 
-  // 1. Permanent night lobby with cool moonlight ONLY while in lobby
+  // 1. Permanent night lobby with cool moonlight & FogExp2 ONLY while in lobby
   if (inLobby) {
     if (scene) {
       scene.background.set(0x060810); // deep eerie midnight night sky
-      scene.fog.color.set(0x0a0f1a); // dark cool night fog
-      scene.fog.near = 400;
-      scene.fog.far = 1800;
+      if (!scene.fog || !(scene.fog instanceof THREE.FogExp2)) {
+        scene.fog = new THREE.FogExp2(0x07090e, 0.0033);
+      } else {
+        scene.fog.color.set(0x07090e);
+        scene.fog.density = 0.0033;
+      }
     }
 
     // Soft cool silver-white moonlight: cool-tinted directional light angled down onto lobby floor & tree trunk
@@ -1754,7 +1801,12 @@ function updateDayNightCycle(dt) {
     return;
   }
 
-  // 2. Critical In-Game Isolation: Full restore of server-authoritative timeSync day/night cycle
+  // 2. Critical In-Game Isolation: Full restore of original in-game fog, sky, and server-authoritative timeSync day/night lighting
+  if (scene) {
+    if (!scene.fog || !(scene.fog instanceof THREE.Fog)) {
+      restoreInGameFog();
+    }
+  }
   if (ambientLight) {
     ambientLight.color.set(0xffffff);
   }
@@ -1796,7 +1848,9 @@ function updateDayNightCycle(dt) {
   }
   if (scene) {
     scene.background.copy(_sunColor.set(0x87ceeb)).lerp(NIGHT_SKY_COLOR, 1 - daylight);
-    scene.fog.color.copy(_sunColor.set(0xcde6c7)).lerp(NIGHT_FOG_COLOR, 1 - daylight);
+    if (scene.fog && scene.fog.color) {
+      scene.fog.color.copy(_sunColor.set(0xcde6c7)).lerp(NIGHT_FOG_COLOR, 1 - daylight);
+    }
   }
 }
 
@@ -1849,6 +1903,11 @@ function createZoneVisuals(zone) {
   if (zoneVisualGroup) {
     scene.remove(zoneVisualGroup);
     disposeZoneVisuals(zoneVisualGroup);
+    zoneVisualGroup = null;
+  }
+  // Completely remove upper grid shield walls in the staging lobby so the night sky and moon stay open
+  if (zone.id === LOBBY_AREA.id || zone.id === 'stagingLobby') {
+    return;
   }
 
   zoneVisualGroup = new THREE.Group();
@@ -2465,12 +2524,12 @@ function buildLobbyCrawlingWorms(trunkHeight) {
     0x6e2424  // dark visceral crimson (ground worm 18)
   ];
 
-  // 16 distinct smooth looping paths:
+  // 15 distinct smooth looping paths:
   // 1-4: wrist base around severed hand
-  // 5-8: across bloody top pool surface & curling over rim
-  // 9-11: on upper bloody bark & thorny vines
-  // 12-14: (NEW) 3 worms crawling vertically down-to-up and up-to-down along bloody sides of trunk
-  // 15-16: (NEW) 2 worms crawling across base/roots and smoothly burrowing down into & emerging out of floor
+  // 5-6: EXACTLY 2 worms on top surface of the middle tree trunk pool
+  // 7-9: on upper bloody bark & thorny vines
+  // 10-12: 3 worms crawling vertically down-to-up and up-to-down along bloody sides of trunk
+  // 13-15: 3 worms crawling across base/roots/soil and burrowing down into & emerging out of floor
   const pathDefs = [
     // 1. Wrist front loop
     [
@@ -2506,7 +2565,7 @@ function buildLobbyCrawlingWorms(trunkHeight) {
       new THREE.Vector3(-0.9, 8.38, -0.9),
       new THREE.Vector3(-0.5, 8.32, 0.2)
     ],
-    // 5. Across bloody pool surface
+    // 5. TOP SURFACE WORM 1: Across bloody pool surface
     [
       new THREE.Vector3(2.6, 8.16, 2.2),
       new THREE.Vector3(4.5, 8.14, 0.8),
@@ -2515,16 +2574,7 @@ function buildLobbyCrawlingWorms(trunkHeight) {
       new THREE.Vector3(-1.8, 8.16, -3.2),
       new THREE.Vector3(-0.6, 8.18, 0.5)
     ],
-    // 6. Slithering across pool & curling over rim
-    [
-      new THREE.Vector3(4.0, 8.16, 2.6),
-      new THREE.Vector3(5.6, 8.05, 2.0),
-      new THREE.Vector3(6.1, 6.95, 2.2),
-      new THREE.Vector3(5.8, 7.35, 3.2),
-      new THREE.Vector3(5.2, 8.12, 3.4),
-      new THREE.Vector3(3.6, 8.18, 3.0)
-    ],
-    // 7. Outer perimeter of bloody pool
+    // 6. TOP SURFACE WORM 2: Outer perimeter of bloody pool
     [
       new THREE.Vector3(0.0, 8.16, 5.4),
       new THREE.Vector3(-3.5, 8.14, 3.9),
@@ -2535,16 +2585,7 @@ function buildLobbyCrawlingWorms(trunkHeight) {
       new THREE.Vector3(5.1, 8.16, 0.0),
       new THREE.Vector3(3.8, 8.14, 3.7)
     ],
-    // 8. Dipping over north-east rim
-    [
-      new THREE.Vector3(-3.0, 8.16, -3.0),
-      new THREE.Vector3(-4.6, 8.05, -3.9),
-      new THREE.Vector3(-5.8, 6.85, -3.5),
-      new THREE.Vector3(-5.4, 7.30, -2.6),
-      new THREE.Vector3(-4.5, 8.12, -2.0),
-      new THREE.Vector3(-2.4, 8.18, -2.2)
-    ],
-    // 9. Creeping down upper bark along blood streak
+    // 7. Creeping down upper bark along blood streak
     [
       new THREE.Vector3(6.2, 7.6, 0.5),
       new THREE.Vector3(6.3, 6.8, 0.6),
@@ -2553,7 +2594,7 @@ function buildLobbyCrawlingWorms(trunkHeight) {
       new THREE.Vector3(6.3, 7.1, -0.3),
       new THREE.Vector3(6.1, 7.8, 0.0)
     ],
-    // 10. Winding along upper thorny vine
+    // 8. Winding along upper thorny vine
     [
       new THREE.Vector3(-2.6, 7.6, 5.6),
       new THREE.Vector3(-3.5, 6.8, 5.3),
@@ -2561,7 +2602,7 @@ function buildLobbyCrawlingWorms(trunkHeight) {
       new THREE.Vector3(-3.7, 6.4, 5.4),
       new THREE.Vector3(-3.0, 7.2, 5.7)
     ],
-    // 11. Diagonally along upper bark ridge
+    // 9. Diagonally along upper bark ridge
     [
       new THREE.Vector3(-5.4, 7.6, -3.0),
       new THREE.Vector3(-5.7, 6.7, -3.3),
@@ -2569,7 +2610,7 @@ function buildLobbyCrawlingWorms(trunkHeight) {
       new THREE.Vector3(-5.5, 6.3, -2.6),
       new THREE.Vector3(-5.2, 7.2, -2.5)
     ],
-    // 12. NEW: Vertical worm crawling down-to-up and up-to-down along south bloody trunk side
+    // 10. Vertical worm crawling down-to-up and up-to-down along south bloody trunk side
     [
       new THREE.Vector3(2.4, 0.8, 8.4),
       new THREE.Vector3(2.1, 2.4, 8.0),
@@ -2582,7 +2623,7 @@ function buildLobbyCrawlingWorms(trunkHeight) {
       new THREE.Vector3(2.9, 2.2, 8.1),
       new THREE.Vector3(3.0, 0.9, 8.5)
     ],
-    // 13. NEW: Vertical worm crawling up-to-down and down-to-up along north/northwest bloody trunk side
+    // 11. Vertical worm crawling up-to-down and down-to-up along north/northwest bloody trunk side
     [
       new THREE.Vector3(-2.8, 7.8, -5.4),
       new THREE.Vector3(-3.4, 6.2, -5.9),
@@ -2594,7 +2635,7 @@ function buildLobbyCrawlingWorms(trunkHeight) {
       new THREE.Vector3(-3.2, 5.8, -6.1),
       new THREE.Vector3(-2.6, 7.4, -5.6)
     ],
-    // 14. NEW: Vertical worm winding along east bloody bark / vine ridge
+    // 12. Vertical worm winding along east bloody bark / vine ridge
     [
       new THREE.Vector3(8.2, 0.9, -1.8),
       new THREE.Vector3(7.8, 2.6, -1.0),
@@ -2606,7 +2647,7 @@ function buildLobbyCrawlingWorms(trunkHeight) {
       new THREE.Vector3(7.5, 3.0, -1.2),
       new THREE.Vector3(8.0, 1.2, -2.0)
     ],
-    // 15. NEW: Ground burrowing worm crawling across east roots and smoothly diving/burrowing underground
+    // 13. Ground burrowing worm crawling across east roots and diving into floor
     [
       new THREE.Vector3(9.5, 0.48, 3.5),
       new THREE.Vector3(12.0, 0.42, 5.0),
@@ -2618,7 +2659,7 @@ function buildLobbyCrawlingWorms(trunkHeight) {
       new THREE.Vector3(8.8, 0.46, 6.2),    // emerging from floor through blood puddle
       new THREE.Vector3(9.0, 0.50, 4.8)
     ],
-    // 16. NEW: Ground burrowing worm crawling across southwest roots, diving beneath floor, and emerging back out
+    // 14. Ground burrowing worm crawling across southwest roots, diving beneath floor
     [
       new THREE.Vector3(-7.5, 0.50, 7.5),
       new THREE.Vector3(-9.8, 0.42, 9.5),
@@ -2630,7 +2671,7 @@ function buildLobbyCrawlingWorms(trunkHeight) {
       new THREE.Vector3(-6.8, 0.46, 8.8),   // resurfacing into dark crimson blood puddle
       new THREE.Vector3(-7.2, 0.52, 7.8)
     ],
-    // 17. NEW: Ground burrowing worm crawling across northwest dark soil & blood puddles near roots
+    // 15. Ground burrowing worm crawling across northwest dark soil & blood puddles
     [
       new THREE.Vector3(-8.5, 0.46, -7.8),
       new THREE.Vector3(-11.2, 0.42, -9.8),
@@ -2641,18 +2682,6 @@ function buildLobbyCrawlingWorms(trunkHeight) {
       new THREE.Vector3(-8.0, 0.12, -11.5),  // emerging up towards floor
       new THREE.Vector3(-7.4, 0.46, -9.5),   // resurfacing into dark crimson blood puddle
       new THREE.Vector3(-7.8, 0.50, -8.2)
-    ],
-    // 18. NEW: Ground burrowing worm crawling across southeast dark soil & blood puddles near roots
-    [
-      new THREE.Vector3(7.2, 0.48, -7.5),
-      new THREE.Vector3(10.5, 0.42, -9.8),
-      new THREE.Vector3(13.6, 0.38, -11.8),
-      new THREE.Vector3(14.8, 0.16, -13.2), // diving beneath dark soil
-      new THREE.Vector3(13.2, -0.48, -14.6),// burrowed underground
-      new THREE.Vector3(9.6, -0.58, -13.4), // tunneling
-      new THREE.Vector3(6.8, 0.10, -10.8),  // heading up towards surface
-      new THREE.Vector3(6.2, 0.45, -9.0),   // resurfacing through glossy blood puddle
-      new THREE.Vector3(6.6, 0.50, -8.0)
     ]
   ];
 
@@ -2704,10 +2733,7 @@ function buildLobbyCrawlingWorms(trunkHeight) {
 
 function updateLobbyTreeHandModel(dt) {
   // Pause worm/hand animation loop whenever player leaves lobby and enters active match (costs zero FPS in-game)
-  const inLobbyZone = currentZone && (currentZone.id === LOBBY_AREA.id || currentZone.id === 'stagingLobby');
-  const isWaiting = matchState === 'waiting' || (players && myId && players[myId] && players[myId].role === 'waiting');
-  const nearLobby = Math.hypot(localX - LOBBY_COMPUTER_X, localZ - LOBBY_COMPUTER_Z) < 250;
-  if (!inLobbyZone && !isWaiting && !nearLobby) return;
+  if (!isPlayerInLobbyArea()) return;
   if (!lobbyComputerGroup) return;
 
   const time = performance.now() * 0.001;
@@ -2879,29 +2905,116 @@ function updateLobbyTreeHandModel(dt) {
   }
 }
 
-function createLobbyDarkSoilTexture() {
+function createGraveyardStoneTexture() {
   const canvas = document.createElement('canvas');
   canvas.width = 512;
   canvas.height = 512;
   const ctx = canvas.getContext('2d');
 
+  // Base weathered dark-gray stone (#25282a)
+  ctx.fillStyle = '#25282a';
+  ctx.fillRect(0, 0, 512, 512);
+
+  // Irregular stone blocks
+  const rows = 8;
+  const rowH = 512 / rows;
+  for (let r = 0; r < rows; r++) {
+    const y = r * rowH;
+    const isOdd = (r % 2 === 1);
+    const cols = isOdd ? 5 : 6;
+    const colW = 512 / cols;
+    const xOffset = isOdd ? -colW * 0.45 : 0;
+
+    for (let c = -1; c <= cols; c++) {
+      const x = c * colW + xOffset;
+      const shade = 36 + Math.floor(Math.random() * 18);
+      ctx.fillStyle = `rgb(${shade}, ${shade + 1}, ${shade + 2})`;
+      ctx.fillRect(x + 2, y + 2, colW - 4, rowH - 4);
+
+      // Internal stone stippling
+      for (let s = 0; s < 6; s++) {
+        const sx = x + 4 + Math.random() * (colW - 10);
+        const sy = y + 4 + Math.random() * (rowH - 10);
+        const sShade = shade + (Math.random() - 0.5) * 14;
+        ctx.fillStyle = `rgb(${sShade}, ${sShade}, ${sShade})`;
+        ctx.beginPath();
+        ctx.arc(sx, sy, 2 + Math.random() * 6, 0, Math.PI * 2);
+        ctx.fill();
+      }
+    }
+  }
+
+  // Dark weathered mortar seams
+  ctx.strokeStyle = '#151718';
+  ctx.lineWidth = 2.5;
+  for (let r = 0; r <= rows; r++) {
+    const y = r * rowH;
+    ctx.beginPath();
+    ctx.moveTo(0, y);
+    ctx.lineTo(512, y);
+    ctx.stroke();
+  }
+
+  // Subtle mossy cracks creeping along mortar and stone face
+  const mossColors = ['rgba(35, 52, 28, 0.65)', 'rgba(25, 40, 20, 0.55)', 'rgba(48, 65, 35, 0.45)'];
+  for (let m = 0; m < 40; m++) {
+    ctx.strokeStyle = mossColors[m % mossColors.length];
+    ctx.lineWidth = 1.2 + Math.random() * 2.2;
+    ctx.beginPath();
+    let mx = Math.random() * 512;
+    let my = Math.random() * 512;
+    ctx.moveTo(mx, my);
+    for (let step = 0; step < 5; step++) {
+      mx += (Math.random() - 0.5) * 26;
+      my += (Math.random() - 0.3) * 18;
+      ctx.lineTo(mx, my);
+    }
+    ctx.stroke();
+  }
+
+  // Weathered pitted stone grain
+  const imgData = ctx.getImageData(0, 0, 512, 512);
+  const data = imgData.data;
+  for (let i = 0; i < data.length; i += 4) {
+    const noise = (Math.random() - 0.5) * 18;
+    data[i] = Math.max(0, Math.min(255, data[i] + noise));
+    data[i + 1] = Math.max(0, Math.min(255, data[i + 1] + noise));
+    data[i + 2] = Math.max(0, Math.min(255, data[i + 2] + noise));
+  }
+  ctx.putImageData(imgData, 0, 0);
+
+  const texture = new THREE.CanvasTexture(canvas);
+  texture.wrapS = THREE.RepeatWrapping;
+  texture.wrapT = THREE.RepeatWrapping;
+  texture.repeat.set(8, 2);
+  texture.colorSpace = THREE.SRGBColorSpace;
+  texture.needsUpdate = true;
+  return texture;
+}
+
+function createLobbyDarkSoilTexture() {
+  const canvas = document.createElement('canvas');
+  canvas.width = 1024;
+  canvas.height = 1024;
+  const ctx = canvas.getContext('2d');
+
   // Dark dry matte earthy base (#1e1814 - #28211b)
   ctx.fillStyle = '#211a15';
-  ctx.fillRect(0, 0, 512, 512);
+  ctx.fillRect(0, 0, 1024, 1024);
 
   // Subtle organic mottled soil patches
   const patches = [
-    { fill: '#1e1814', count: 300, rMin: 8, rMax: 30 },
-    { fill: '#28211b', count: 260, rMin: 6, rMax: 22 },
-    { fill: '#191410', count: 180, rMin: 12, rMax: 36 },
-    { fill: '#241c17', count: 240, rMin: 5, rMax: 18 }
+    { fill: '#1e1814', count: 500, rMin: 12, rMax: 48 },
+    { fill: '#28211b', count: 420, rMin: 10, rMax: 36 },
+    { fill: '#191410', count: 350, rMin: 18, rMax: 54 },
+    { fill: '#241c17', count: 380, rMin: 8, rMax: 28 }
   ];
 
   patches.forEach(({ fill, count, rMin, rMax }) => {
     ctx.fillStyle = fill;
     for (let i = 0; i < count; i++) {
-      const px = Math.random() * 512;
-      const py = Math.random() * 512;
+      const px = Math.random() * 1024;
+      const py = Math.random() * 1024;
       const r = rMin + Math.random() * (rMax - rMin);
       ctx.beginPath();
       ctx.arc(px, py, r, 0, Math.PI * 2);
@@ -2910,7 +3023,7 @@ function createLobbyDarkSoilTexture() {
   });
 
   // Fine soil grit / grain
-  const imgData = ctx.getImageData(0, 0, 512, 512);
+  const imgData = ctx.getImageData(0, 0, 1024, 1024);
   const data = imgData.data;
   for (let i = 0; i < data.length; i += 4) {
     const grain = (Math.random() - 0.5) * 16;
@@ -2920,13 +3033,829 @@ function createLobbyDarkSoilTexture() {
   }
   ctx.putImageData(imgData, 0, 0);
 
+  // Paint faint weathered pale-ash ritual circle directly onto soil canvas connecting the 6 fire pits at radius 55
+  // Canvas is 1024x1024 mapped across 400x400 floor plane (scale = 1024 / 400 = 2.56 px per unit)
+  const centerPx = 512;
+  const ritualRadiusPx = 55 * (1024 / 400); // 140.8 px
+
+  ctx.save();
+  // 1. Broad outer pale-ash haze
+  ctx.beginPath();
+  ctx.arc(centerPx, centerPx, ritualRadiusPx, 0, Math.PI * 2);
+  ctx.strokeStyle = 'rgba(180, 175, 168, 0.08)';
+  ctx.lineWidth = 14;
+  ctx.stroke();
+
+  // 2. Weathered broken pale-ash ritual ring line
+  ctx.beginPath();
+  ctx.arc(centerPx, centerPx, ritualRadiusPx, 0, Math.PI * 2);
+  ctx.strokeStyle = 'rgba(195, 190, 182, 0.28)';
+  ctx.lineWidth = 3.5;
+  ctx.setLineDash([14, 5, 4, 6]);
+  ctx.stroke();
+  ctx.setLineDash([]);
+
+  // 3. Inner faint concentric ritual boundary
+  ctx.beginPath();
+  ctx.arc(centerPx, centerPx, ritualRadiusPx - 8, 0, Math.PI * 2);
+  ctx.strokeStyle = 'rgba(175, 170, 162, 0.14)';
+  ctx.lineWidth = 1.5;
+  ctx.stroke();
+
+  // 4. Weathered radial ash tick marks along circle
+  const tickCount = 36;
+  ctx.strokeStyle = 'rgba(190, 185, 178, 0.22)';
+  ctx.lineWidth = 2.0;
+  for (let t = 0; t < tickCount; t++) {
+    const ang = (t / tickCount) * Math.PI * 2;
+    const innerR = ritualRadiusPx - (t % 3 === 0 ? 8 : 4);
+    const outerR = ritualRadiusPx + (t % 3 === 0 ? 8 : 4);
+    ctx.beginPath();
+    ctx.moveTo(centerPx + Math.cos(ang) * innerR, centerPx + Math.sin(ang) * innerR);
+    ctx.lineTo(centerPx + Math.cos(ang) * outerR, centerPx + Math.sin(ang) * outerR);
+    ctx.stroke();
+  }
+
+  // 5. Ash speckles & stippling around ritual perimeter
+  ctx.fillStyle = 'rgba(185, 180, 172, 0.22)';
+  for (let sp = 0; sp < 120; sp++) {
+    const spAng = Math.random() * Math.PI * 2;
+    const spDist = ritualRadiusPx + (Math.random() - 0.5) * 16;
+    const spR = 1.0 + Math.random() * 2.2;
+    ctx.beginPath();
+    ctx.arc(centerPx + Math.cos(spAng) * spDist, centerPx + Math.sin(spAng) * spDist, spR, 0, Math.PI * 2);
+    ctx.fill();
+  }
+  ctx.restore();
+
   const texture = new THREE.CanvasTexture(canvas);
-  texture.wrapS = THREE.RepeatWrapping;
-  texture.wrapT = THREE.RepeatWrapping;
-  texture.repeat.set(16, 16);
+  texture.wrapS = THREE.ClampToEdgeWrapping;
+  texture.wrapT = THREE.ClampToEdgeWrapping;
+  texture.repeat.set(1, 1);
   texture.colorSpace = THREE.SRGBColorSpace;
   texture.needsUpdate = true;
   return texture;
+}
+
+function mergeBufferGeometries(geometries) {
+  let totalVertices = 0;
+  let totalIndices = 0;
+  for (const g of geometries) {
+    if (!g || !g.attributes || !g.attributes.position) continue;
+    totalVertices += g.attributes.position.count;
+    if (g.index) totalIndices += g.index.count;
+  }
+  const posArray = new Float32Array(totalVertices * 3);
+  const normArray = new Float32Array(totalVertices * 3);
+  const uvArray = new Float32Array(totalVertices * 2);
+  const indexArray = totalIndices > 0 ? (totalVertices > 65535 ? new Uint32Array(totalIndices) : new Uint16Array(totalIndices)) : null;
+
+  let vertexOffset = 0;
+  let indexOffset = 0;
+
+  for (const g of geometries) {
+    if (!g || !g.attributes || !g.attributes.position) continue;
+    const pos = g.attributes.position;
+    const norm = g.attributes.normal;
+    const uv = g.attributes.uv;
+    const count = pos.count;
+
+    posArray.set(pos.array, vertexOffset * 3);
+    if (norm) normArray.set(norm.array, vertexOffset * 3);
+    if (uv) uvArray.set(uv.array, vertexOffset * 2);
+
+    if (g.index && indexArray) {
+      const idx = g.index;
+      for (let i = 0; i < idx.count; i++) {
+        indexArray[indexOffset + i] = idx.getX(i) + vertexOffset;
+      }
+      indexOffset += idx.count;
+    }
+
+    vertexOffset += count;
+  }
+
+  const merged = new THREE.BufferGeometry();
+  merged.setAttribute('position', new THREE.BufferAttribute(posArray, 3));
+  if (normArray.length > 0) merged.setAttribute('normal', new THREE.BufferAttribute(normArray, 3));
+  if (uvArray.length > 0) merged.setAttribute('uv', new THREE.BufferAttribute(uvArray, 2));
+  if (indexArray) merged.setIndex(new THREE.BufferAttribute(indexArray, 1));
+  return merged;
+}
+
+let torchGlowTextureCache = null;
+function getTorchGlowTexture() {
+  if (torchGlowTextureCache) return torchGlowTextureCache;
+  const canvas = document.createElement('canvas');
+  canvas.width = 64;
+  canvas.height = 64;
+  const ctx = canvas.getContext('2d');
+  const grad = ctx.createRadialGradient(32, 32, 0, 32, 32, 32);
+  grad.addColorStop(0, 'rgba(255, 180, 70, 0.95)');
+  grad.addColorStop(0.35, 'rgba(255, 110, 25, 0.50)');
+  grad.addColorStop(0.7, 'rgba(200, 50, 10, 0.15)');
+  grad.addColorStop(1, 'rgba(0, 0, 0, 0)');
+  ctx.fillStyle = grad;
+  ctx.fillRect(0, 0, 64, 64);
+  torchGlowTextureCache = new THREE.CanvasTexture(canvas);
+  return torchGlowTextureCache;
+}
+
+function buildLobbyGraveyardWalls(group, cx, cz) {
+  const stoneTex = createGraveyardStoneTexture();
+  const stoneMat = new THREE.MeshStandardMaterial({
+    color: 0x303336,
+    map: stoneTex,
+    roughness: 0.94,
+    metalness: 0.05,
+    flatShading: true
+  });
+
+  const ironMat = new THREE.MeshStandardMaterial({
+    color: 0x161616,
+    roughness: 0.86,
+    metalness: 0.82,
+    flatShading: true
+  });
+
+  const deadTreeMat = new THREE.MeshStandardMaterial({
+    color: 0x131111,
+    roughness: 0.96,
+    metalness: 0.04,
+    flatShading: true
+  });
+
+  const wallGeos = [];
+
+  // 1. Crumbled weathered stone wall segments (4 walls around perimeter, keeping exact outer lobby bounds 400x400)
+  // Length 376, thickness 8, base height 15 with jagged crumbled top edges
+  const wallDefs = [
+    { len: 376, x: cx, z: cz - 196, rotY: 0 },
+    { len: 376, x: cx, z: cz + 196, rotY: 0 },
+    { len: 376, x: cx - 196, z: cz, rotY: Math.PI / 2 },
+    { len: 376, x: cx + 196, z: cz, rotY: Math.PI / 2 }
+  ];
+
+  wallDefs.forEach(wd => {
+    const wGeo = new THREE.BoxGeometry(wd.len, 15, 8, 32, 3, 1);
+    wGeo.translate(0, 7.5, 0);
+
+    const pos = wGeo.attributes.position;
+    for (let i = 0; i < pos.count; i++) {
+      const vy = pos.getY(i);
+      if (vy > 8.0) {
+        const vx = pos.getX(i);
+        const noise = Math.sin(vx * 0.14) * 2.2 + Math.cos(vx * 0.28) * 1.4;
+        const gap = (Math.sin(vx * 0.06 + 1.2) < -0.55) ? -3.5 : 0;
+        pos.setY(i, Math.max(8.0, vy + noise + gap));
+      }
+    }
+    wGeo.computeVertexNormals();
+
+    const m4 = new THREE.Matrix4();
+    m4.makeRotationY(wd.rotY);
+    m4.setPosition(wd.x, 0, wd.z);
+    wGeo.applyMatrix4(m4);
+    wallGeos.push(wGeo);
+  });
+
+  // 2. Gnarled stone corner pillars (4 corners at [cx ± 194, cz ± 194])
+  const pillarCoords = [
+    [cx - 194, cz - 194],
+    [cx + 194, cz - 194],
+    [cx + 194, cz + 194],
+    [cx - 194, cz + 194]
+  ];
+
+  pillarCoords.forEach(([px, pz]) => {
+    const pillarBase = new THREE.BoxGeometry(16, 25, 16, 2, 4, 2);
+    pillarBase.translate(0, 12.5, 0);
+    // Bevel & gnarled corner stone noise
+    const pos = pillarBase.attributes.position;
+    for (let i = 0; i < pos.count; i++) {
+      const vx = pos.getX(i);
+      const vy = pos.getY(i);
+      const vz = pos.getZ(i);
+      const cornerNoise = Math.sin(vy * 0.45 + vx) * 0.6;
+      pos.setXYZ(i, vx + cornerNoise, vy, vz + cornerNoise);
+    }
+    pillarBase.computeVertexNormals();
+    pillarBase.translate(px, 0, pz);
+    wallGeos.push(pillarBase);
+
+    // Weathered cap stone
+    const capGeo = new THREE.BoxGeometry(18.5, 2.5, 18.5);
+    capGeo.translate(px, 25.5, pz);
+    wallGeos.push(capGeo);
+  });
+
+  // 3. Merged stone wall mesh (Single draw call for entire stone perimeter)
+  const mergedWallGeo = mergeBufferGeometries(wallGeos);
+  const wallMesh = new THREE.Mesh(mergedWallGeo, stoneMat);
+  wallMesh.castShadow = true;
+  wallMesh.receiveShadow = true;
+  group.add(wallMesh);
+
+  // 4. Dark thorny vines climbing up from soil along walls & corner pillars
+  const vineMat = new THREE.MeshStandardMaterial({
+    color: 0x222716, // dark dead thorny vine
+    roughness: 0.90,
+    metalness: 0.08,
+    flatShading: true
+  });
+  const vineGroup = new THREE.Group();
+  vineGroup.name = 'lobbyWallVines';
+  pillarCoords.forEach(([px, pz], pIdx) => {
+    const numPts = 10;
+    const pts = [];
+    const baseAng = pIdx * (Math.PI / 2) + 0.4;
+    for (let p = 0; p < numPts; p++) {
+      const t = p / (numPts - 1);
+      const vy = 0.35 + t * 18.0;
+      const r = 8.5 + Math.sin(t * 8.0) * 0.4;
+      const a = baseAng + Math.sin(t * 5.0) * 0.8;
+      pts.push(new THREE.Vector3(px + Math.cos(a) * r, vy, pz + Math.sin(a) * r));
+    }
+    const vineCurve = new THREE.CatmullRomCurve3(pts);
+    const vineGeo = new THREE.TubeGeometry(vineCurve, 12, 0.35, 4, false);
+    const vMesh = new THREE.Mesh(vineGeo, vineMat);
+    vMesh.castShadow = true;
+    vineGroup.add(vMesh);
+  });
+  group.add(vineGroup);
+
+  // 5. Rusted black iron horizontal fence rails along stone wall tops
+  const railGeos = [];
+  wallDefs.forEach(wd => {
+    // Lower rail at y = 14.5, upper rail at y = 20.5
+    [14.5, 20.5].forEach(ry => {
+      const rGeo = new THREE.BoxGeometry(wd.len, 0.7, 0.7);
+      rGeo.translate(0, ry, 0);
+      const m4 = new THREE.Matrix4();
+      m4.makeRotationY(wd.rotY);
+      m4.setPosition(wd.x, 0, wd.z);
+      rGeo.applyMatrix4(m4);
+      railGeos.push(rGeo);
+    });
+  });
+  const mergedRailGeo = mergeBufferGeometries(railGeos);
+  const railMesh = new THREE.Mesh(mergedRailGeo, ironMat);
+  railMesh.castShadow = true;
+  group.add(railMesh);
+
+  // 6. Bent, rusted black iron fence spikes batched with THREE.InstancedMesh (1 Draw Call for all ~392 spikes)
+  const spikeShaft = new THREE.BoxGeometry(0.35, 7.5, 0.35);
+  spikeShaft.translate(0, 3.75, 0);
+  const spearHead = new THREE.ConeGeometry(0.65, 3.2, 4);
+  spearHead.translate(0, 9.1, 0);
+  const spikeGeo = mergeBufferGeometries([spikeShaft, spearHead]);
+
+  const spikesPerSide = 98;
+  const totalSpikes = spikesPerSide * 4;
+  const spikesMesh = new THREE.InstancedMesh(spikeGeo, ironMat, totalSpikes);
+  spikesMesh.castShadow = true;
+
+  const dummy = new THREE.Object3D();
+  let spikeIdx = 0;
+
+  for (let side = 0; side < 4; side++) {
+    const wd = wallDefs[side];
+    const halfLen = wd.len / 2;
+    for (let s = 0; s < spikesPerSide; s++) {
+      const t = (s / (spikesPerSide - 1)) * 2 - 1;
+      const offset = t * (halfLen - 6.0);
+
+      let sx = 0, sz = 0;
+      if (side === 0) { sx = cx + offset; sz = cz - 196; }
+      else if (side === 1) { sx = cx + offset; sz = cz + 196; }
+      else if (side === 2) { sx = cx - 196; sz = cz + offset; }
+      else { sx = cx + 196; sz = cz + offset; }
+
+      dummy.position.set(sx, 14.2, sz);
+
+      // Crooked, bent, or missing for authentic worn graveyard aesthetic
+      const isMissing = (spikeIdx % 19 === 7);
+      const isBroken = (spikeIdx % 11 === 4);
+      if (isMissing) {
+        dummy.scale.set(0, 0, 0);
+      } else if (isBroken) {
+        dummy.scale.set(1.0, 0.38, 1.0);
+        dummy.rotation.set((Math.sin(spikeIdx * 3.7) * 0.22), wd.rotY, (Math.cos(spikeIdx * 4.3) * 0.18));
+      } else {
+        dummy.scale.set(1.0, 1.0, 1.0);
+        dummy.rotation.set((Math.sin(spikeIdx * 3.7) * 0.12), wd.rotY, (Math.cos(spikeIdx * 4.3) * 0.10));
+      }
+
+      dummy.updateMatrix();
+      spikesMesh.setMatrixAt(spikeIdx, dummy.matrix);
+      spikeIdx++;
+    }
+  }
+  spikesMesh.instanceMatrix.needsUpdate = true;
+  group.add(spikesMesh);
+
+  // 7. Dead forest silhouette ring behind the walls (framing the Blood-Red Moon)
+  // Low-poly tapered branches batched with THREE.InstancedMesh (no shadows, zero GPU cost)
+  const trunkGeo = new THREE.CylinderGeometry(0.75, 2.3, 50, 5, 4);
+  trunkGeo.translate(0, 25, 0);
+  // Gnarled lean
+  const tPos = trunkGeo.attributes.position;
+  for (let i = 0; i < tPos.count; i++) {
+    const vy = tPos.getY(i);
+    tPos.setXYZ(i, tPos.getX(i) + Math.sin(vy * 0.12) * 2.2, vy, tPos.getZ(i) + Math.cos(vy * 0.10) * 1.8);
+  }
+  trunkGeo.computeVertexNormals();
+
+  // Twisted leafless branches
+  const bGeo1 = new THREE.CylinderGeometry(0.2, 0.75, 25, 4);
+  bGeo1.translate(0, 12.5, 0);
+  bGeo1.rotateZ(0.65);
+  bGeo1.translate(8, 38, 0);
+
+  const bGeo2 = new THREE.CylinderGeometry(0.18, 0.65, 22, 4);
+  bGeo2.translate(0, 11, 0);
+  bGeo2.rotateZ(-0.72);
+  bGeo2.translate(-7, 42, 2);
+
+  const bGeo3 = new THREE.CylinderGeometry(0.15, 0.55, 18, 4);
+  bGeo3.translate(0, 9, 0);
+  bGeo3.rotateX(0.70);
+  bGeo3.translate(0, 45, 6);
+
+  const bGeo4 = new THREE.CylinderGeometry(0.12, 0.45, 16, 4);
+  bGeo4.translate(0, 8, 0);
+  bGeo4.rotateX(-0.65);
+  bGeo4.translate(1, 48, -5);
+
+  const deadTreeGeo = mergeBufferGeometries([trunkGeo, bGeo1, bGeo2, bGeo3, bGeo4]);
+
+  const treeCount = 96;
+  const deadTreesMesh = new THREE.InstancedMesh(deadTreeGeo, deadTreeMat, treeCount);
+  deadTreesMesh.castShadow = false;
+  deadTreesMesh.receiveShadow = false;
+
+  for (let k = 0; k < treeCount; k++) {
+    const ring = k % 3;
+    let baseDist = 222 + Math.abs(Math.sin(k * 3.7)) * 24; // Ring 0: 222-246 units (just behind stone walls)
+    if (ring === 1) {
+      baseDist = 252 + Math.abs(Math.sin(k * 4.1)) * 36; // Ring 1: 252-288 units (middle depth ring)
+    } else if (ring === 2) {
+      baseDist = 295 + Math.abs(Math.sin(k * 2.9)) * 55; // Ring 2: 295-350 units (outer ring extending into fog)
+    }
+
+    const phi = (k / treeCount) * Math.PI * 2 + (Math.sin(k * 1.7) * 0.12);
+    const tx = cx + Math.cos(phi) * baseDist;
+    const tz = cz + Math.sin(phi) * baseDist;
+    const scale = 0.78 + Math.abs(Math.sin(k * 3.3)) * 0.62; // height ~39 to 70 units with twisted silhouettes
+
+    dummy.position.set(tx, -2.2, tz); // sunk slightly below y = 0 on pitch-black outer ground
+    dummy.rotation.set((Math.sin(k * 2.3) * 0.08), (k * 2.39), (Math.cos(k * 3.1) * 0.08));
+    dummy.scale.set(scale * (0.92 + Math.sin(k * 1.4) * 0.14), scale, scale * (0.92 + Math.cos(k * 1.8) * 0.14));
+    dummy.updateMatrix();
+    deadTreesMesh.setMatrixAt(k, dummy.matrix);
+  }
+  deadTreesMesh.instanceMatrix.needsUpdate = true;
+  group.add(deadTreesMesh);
+
+  // 8. Low-poly wooden wall fire torches mounted firmly on the inner, lobby-facing side of stone corner pillars
+  const torchWoodMat = new THREE.MeshStandardMaterial({
+    color: 0x221811, // charred dark weathered wood
+    roughness: 0.94,
+    metalness: 0.04,
+    flatShading: true
+  });
+  const torchGlowTex = getTorchGlowTexture();
+  const torchGlowMat = new THREE.SpriteMaterial({
+    map: torchGlowTex,
+    color: 0xffaa44,
+    transparent: true,
+    opacity: 0.72,
+    blending: THREE.AdditiveBlending,
+    depthWrite: false
+  });
+
+  const flameMatOrange = new THREE.MeshBasicMaterial({ color: 0xff8c00 });
+  const flameMatRed = new THREE.MeshBasicMaterial({ color: 0xff3200 });
+  const flameMatYellow = new THREE.MeshBasicMaterial({ color: 0xffea33 });
+
+  pillarCoords.forEach(([px, pz], pIdx) => {
+    const dirX = Math.sign(cx - px);
+    const dirZ = Math.sign(cz - pz);
+
+    // Mount on the inner corner face of the pillar (offset inward toward lobby center)
+    // Pillar half-width is 8.0, so mount firmly at 7.8 on the inner side, just above eye height 12.0
+    const mountX = px + dirX * 7.8;
+    const mountY = 13.8;
+    const mountZ = pz + dirZ * 7.8;
+
+    const torchRoot = new THREE.Group();
+    torchRoot.position.set(mountX, mountY, mountZ);
+
+    // Aim torch sconce inward toward lobby center (cx, cz)
+    const toCenter = Math.atan2(cz - mountZ, cx - mountX);
+    torchRoot.rotation.y = -toCenter + Math.PI / 2;
+
+    // Dark iron wall bracket base plate and projecting arm
+    const bracketPlate = new THREE.Mesh(new THREE.BoxGeometry(1.6, 2.4, 0.4), ironMat);
+    bracketPlate.position.set(0, 0, 0.2);
+    torchRoot.add(bracketPlate);
+
+    const bracketArm = new THREE.Mesh(new THREE.BoxGeometry(0.5, 0.5, 2.2), ironMat);
+    bracketArm.position.set(0, 0, 1.3);
+    torchRoot.add(bracketArm);
+
+    const bracketRing = new THREE.Mesh(new THREE.CylinderGeometry(0.5, 0.4, 0.8, 6), ironMat);
+    bracketRing.position.set(0, 0.2, 2.4);
+    torchRoot.add(bracketRing);
+
+    // Charred wooden handle angled inward and upward
+    const stickGeo = new THREE.CylinderGeometry(0.32, 0.22, 3.8, 5);
+    stickGeo.translate(0, 1.9, 0);
+    const stick = new THREE.Mesh(stickGeo, torchWoodMat);
+    stick.position.set(0, 0, 2.4);
+    stick.rotation.x = -0.32; // angle slightly upward/inward
+    torchRoot.add(stick);
+
+    // Bright flickering flame made of 3 tiny unlit cones
+    const fCone1 = new THREE.Mesh(new THREE.ConeGeometry(0.55, 1.8, 5), flameMatOrange);
+    fCone1.position.set(0, 3.7, 3.4);
+    torchRoot.add(fCone1);
+    lobbyFlamesList.push({ mesh: fCone1, baseY: 3.7, speed: 4.2, phase: pIdx * 1.5, bobAmp: 0.12, baseScaleY: 1.0, baseScaleXZ: 1.0 });
+
+    const fCone2 = new THREE.Mesh(new THREE.ConeGeometry(0.38, 1.4, 4), flameMatRed);
+    fCone2.position.set(0.12, 3.5, 3.55);
+    torchRoot.add(fCone2);
+    lobbyFlamesList.push({ mesh: fCone2, baseY: 3.5, speed: 5.1, phase: pIdx * 1.5 + 1.2, bobAmp: 0.10, baseScaleY: 1.0, baseScaleXZ: 1.0 });
+
+    const fCone3 = new THREE.Mesh(new THREE.ConeGeometry(0.24, 1.0, 4), flameMatYellow);
+    fCone3.position.set(-0.1, 3.8, 3.25);
+    torchRoot.add(fCone3);
+    lobbyFlamesList.push({ mesh: fCone3, baseY: 3.8, speed: 6.0, phase: pIdx * 1.5 + 2.4, bobAmp: 0.08, baseScaleY: 1.0, baseScaleXZ: 1.0 });
+
+    // Lightweight soft additive glow sprite
+    const glowSprite = new THREE.Sprite(torchGlowMat);
+    glowSprite.position.set(0, 3.7, 3.4);
+    glowSprite.scale.set(6.5, 6.5, 1.0);
+    torchRoot.add(glowSprite);
+    lobbyFlamesList.push({ mesh: glowSprite, baseY: 3.7, speed: 4.8, phase: pIdx * 1.5 + 0.6, bobAmp: 0.05, baseScaleY: 6.5, baseScaleXZ: 6.5 });
+
+    group.add(torchRoot);
+  });
+
+  // 9. Inside dead trees (3-4 gnarled, leafless low-poly trees rooted inside lobby near corners and graves)
+  const insideTreeCount = 4;
+  const insideDeadTreesMesh = new THREE.InstancedMesh(deadTreeGeo, deadTreeMat, insideTreeCount);
+  insideDeadTreesMesh.castShadow = false;
+  insideDeadTreesMesh.receiveShadow = false;
+
+  const insideTreeCoords = [
+    { x: cx + 125, z: cz + 120, scale: 0.82, rotY: 0.8 },
+    { x: cx + 120, z: cz - 115, scale: 0.78, rotY: 2.1 },
+    { x: cx - 120, z: cz - 110, scale: 0.80, rotY: 3.7 },
+    { x: cx - 130, z: cz + 115, scale: 0.76, rotY: 5.2 }
+  ];
+
+  insideTreeCoords.forEach((tc, idx) => {
+    dummy.position.set(tc.x, -1.8, tc.z); // trunk sunk slightly into soil
+    dummy.rotation.set(0.04 * Math.sin(idx * 2.5), tc.rotY, 0.04 * Math.cos(idx * 2.1));
+    dummy.scale.set(tc.scale, tc.scale, tc.scale);
+    dummy.updateMatrix();
+    insideDeadTreesMesh.setMatrixAt(idx, dummy.matrix);
+  });
+  insideDeadTreesMesh.instanceMatrix.needsUpdate = true;
+  group.add(insideDeadTreesMesh);
+
+  // 10. Weathered & broken graves (8 low-poly graves spread evenly around all 4 sides, scaled 1.35x-1.5x larger with varied damage)
+  const graveSoilMat = new THREE.MeshStandardMaterial({
+    color: 0x1d1713,
+    roughness: 0.96,
+    metalness: 0.02,
+    flatShading: true
+  });
+
+  const graveStoneGeos = [];
+  const graveMoundGeos = [];
+
+  const graveDefs = [
+    // 1. North Grave (tall weathered arch tombstone with cracked edge)
+    { type: 'arch', x: cx + 30, z: cz - 130, rotY: 0.15, tiltX: 0.08, tiltZ: -0.06, moundDirZ: 1 },
+    // 2. South Grave (tall weathered stone cross, slight lean)
+    { type: 'cross', x: cx - 25, z: cz + 135, rotY: -0.20, tiltX: -0.10, tiltZ: 0.08, moundDirZ: -1 },
+    // 3. East Grave (weathered chipped slab tombstone)
+    { type: 'chipped', x: cx + 140, z: cz + 20, rotY: -1.45, tiltX: 0.06, tiltZ: 0.10, moundDirX: -1 },
+    // 4. West Grave (heavily broken cross: snapped cross arm, tilted sharply)
+    { type: 'brokenCross', x: cx - 135, z: cz + 30, rotY: 1.35, tiltX: 0.14, tiltZ: -0.20, moundDirX: 1 },
+    // 5. North-West Grave (heavily broken snapped slab with crumbled stone chunks on soil)
+    { type: 'snapped', x: cx - 80, z: cz - 130, rotY: 0.35, tiltX: -0.16, tiltZ: 0.18, moundDirZ: 1 },
+    // 6. North-East Grave (tall weathered stone cross with cracked edges)
+    { type: 'cross', x: cx + 75, z: cz - 120, rotY: 0.25, tiltX: 0.07, tiltZ: 0.05, moundDirZ: 1 },
+    // 7. South-East Grave (heavily broken slab with jagged diagonal break & rubble chunks)
+    { type: 'diagonalBreak', x: cx + 60, z: cz + 130, rotY: -0.30, tiltX: 0.18, tiltZ: -0.15, moundDirZ: -1 },
+    // 8. East-North Grave (tall weathered arch tombstone with cracked beveled edge)
+    { type: 'arch', x: cx + 125, z: cz - 45, rotY: -1.60, tiltX: -0.06, tiltZ: 0.08, moundDirX: -1 }
+  ];
+
+  graveDefs.forEach(gd => {
+    let headstoneGeo;
+    if (gd.type === 'cross') {
+      // Tall weathered stone cross (~1.4x scale: height ~8.0, cross bar ~4.5)
+      const vShaft = new THREE.BoxGeometry(1.05, 8.0, 1.0);
+      vShaft.translate(0, 4.0, 0);
+      const hBar = new THREE.BoxGeometry(4.5, 1.05, 1.0);
+      hBar.translate(0, 5.7, 0);
+      headstoneGeo = mergeBufferGeometries([vShaft, hBar]);
+    } else if (gd.type === 'brokenCross') {
+      // Heavily broken cross: snapped cross arm, lower vertical shaft, fallen arm chunk on soil
+      const vShaft = new THREE.BoxGeometry(1.05, 6.2, 1.0);
+      vShaft.translate(0, 3.1, 0);
+      const leftArm = new THREE.BoxGeometry(2.0, 1.0, 1.0);
+      leftArm.translate(-1.4, 4.4, 0);
+      const rightStub = new THREE.BoxGeometry(0.7, 0.9, 0.95);
+      rightStub.translate(0.7, 4.35, 0);
+      const fallenChunk = new THREE.BoxGeometry(1.4, 0.9, 0.9);
+      fallenChunk.rotateZ(0.5);
+      fallenChunk.translate(1.5, 0.45, 1.4);
+      headstoneGeo = mergeBufferGeometries([vShaft, leftArm, rightStub, fallenChunk]);
+    } else if (gd.type === 'arch') {
+      // Tall weathered arch tombstone (~1.4x scale: base 4.5x5.8, arch radius 2.25, total height ~8.0)
+      const base = new THREE.BoxGeometry(4.5, 5.8, 1.05);
+      base.translate(0, 2.9, 0);
+      const topArch = new THREE.CylinderGeometry(2.25, 2.25, 1.05, 7, 1, false, 0, Math.PI);
+      topArch.rotateZ(Math.PI / 2);
+      topArch.rotateX(Math.PI / 2);
+      topArch.translate(0, 5.8, 0);
+      headstoneGeo = mergeBufferGeometries([base, topArch]);
+    } else if (gd.type === 'snapped') {
+      // Heavily broken tombstone: snapped top half, jagged broken diagonal edge, crumbled chunks
+      const snappedSlab = new THREE.BoxGeometry(4.6, 3.6, 1.05, 3, 2, 1);
+      snappedSlab.translate(0, 1.8, 0);
+      const pos = snappedSlab.attributes.position;
+      for (let i = 0; i < pos.count; i++) {
+        const vy = pos.getY(i);
+        const vx = pos.getX(i);
+        if (vy > 2.2) {
+          pos.setY(i, vy + Math.sin(vx * 1.6) * 0.7 - (vx > 0.4 ? 1.0 : -0.2));
+        }
+      }
+      snappedSlab.computeVertexNormals();
+
+      const chunk1 = new THREE.BoxGeometry(1.3, 0.8, 0.9);
+      chunk1.rotateY(0.4);
+      chunk1.rotateZ(0.3);
+      chunk1.translate(0.6, 0.5, 2.2);
+
+      const chunk2 = new THREE.BoxGeometry(0.9, 0.7, 0.8);
+      chunk2.rotateX(0.5);
+      chunk2.translate(-0.8, 0.4, 2.8);
+
+      headstoneGeo = mergeBufferGeometries([snappedSlab, chunk1, chunk2]);
+    } else if (gd.type === 'diagonalBreak') {
+      // Heavily broken slab: jagged diagonal break across top, sharp tilt, fallen triangular slab chunk
+      const diagSlab = new THREE.BoxGeometry(4.6, 6.2, 1.05, 3, 3, 1);
+      diagSlab.translate(0, 3.1, 0);
+      const pos = diagSlab.attributes.position;
+      for (let i = 0; i < pos.count; i++) {
+        const vy = pos.getY(i);
+        const vx = pos.getX(i);
+        if (vx > 0 && vy > 2.5) {
+          pos.setY(i, Math.max(2.0, vy - (vx + 0.5) * 1.2));
+        }
+      }
+      diagSlab.computeVertexNormals();
+
+      const fallenTop = new THREE.BoxGeometry(2.0, 1.5, 0.95);
+      fallenTop.rotateZ(-0.4);
+      fallenTop.rotateY(0.3);
+      fallenTop.translate(1.4, 0.55, 2.0);
+
+      const smallChunk = new THREE.BoxGeometry(0.8, 0.6, 0.7);
+      smallChunk.translate(-0.4, 0.35, 3.2);
+
+      headstoneGeo = mergeBufferGeometries([diagSlab, fallenTop, smallChunk]);
+    } else if (gd.type === 'chipped') {
+      // Weathered chipped slab tombstone (~1.4x scale)
+      const slab = new THREE.BoxGeometry(4.6, 6.6, 1.05, 3, 3, 1);
+      slab.translate(0, 3.3, 0);
+      const pos = slab.attributes.position;
+      for (let i = 0; i < pos.count; i++) {
+        const vy = pos.getY(i);
+        const vx = pos.getX(i);
+        if (vy > 5.0 && vx > 1.0) {
+          pos.setX(i, vx - 0.9);
+          pos.setY(i, vy - 0.8);
+        }
+      }
+      slab.computeVertexNormals();
+      headstoneGeo = slab;
+    } else {
+      const slab = new THREE.BoxGeometry(4.2, 6.8, 1.05);
+      slab.translate(0, 3.4, 0);
+      headstoneGeo = slab;
+    }
+
+    const mHead = new THREE.Matrix4();
+    const rotEuler = new THREE.Euler(gd.tiltX || 0, gd.rotY || 0, gd.tiltZ || 0, 'YXZ');
+    mHead.makeRotationFromEuler(rotEuler);
+    mHead.setPosition(gd.x, 0.1, gd.z);
+    headstoneGeo.applyMatrix4(mHead);
+    graveStoneGeos.push(headstoneGeo);
+
+    // Raised dark matte soil mound in front (~1.4x larger: 3.4 x 0.95 x 7.3)
+    const moundGeo = new THREE.BoxGeometry(3.4, 0.95, 7.3, 2, 2, 4);
+    moundGeo.translate(0, 0.475, 0);
+    const mPos = moundGeo.attributes.position;
+    for (let i = 0; i < mPos.count; i++) {
+      const mz = mPos.getZ(i);
+      const my = mPos.getY(i);
+      const mx = mPos.getX(i);
+      const endTaper = Math.max(0.3, 1.0 - (Math.abs(mz) / 3.65) * 0.45);
+      mPos.setX(i, mx * endTaper);
+      if (my > 0.4) {
+        mPos.setY(i, my + (1.0 - (Math.abs(mz) / 3.65) * 0.5) * 0.32);
+      }
+    }
+    moundGeo.computeVertexNormals();
+
+    const mMound = new THREE.Matrix4();
+    let mx = gd.x, mz = gd.z;
+    if (gd.moundDirZ) mz += gd.moundDirZ * 4.0;
+    if (gd.moundDirX) mx += gd.moundDirX * 4.0;
+    mMound.makeRotationY(gd.rotY || 0);
+    mMound.setPosition(mx, 0.1, mz);
+    moundGeo.applyMatrix4(mMound);
+    graveMoundGeos.push(moundGeo);
+  });
+
+  const mergedGraveStoneGeo = mergeBufferGeometries(graveStoneGeos);
+  const graveStoneMesh = new THREE.Mesh(mergedGraveStoneGeo, stoneMat);
+  graveStoneMesh.castShadow = true;
+  graveStoneMesh.receiveShadow = true;
+  group.add(graveStoneMesh);
+
+  const mergedGraveMoundGeo = mergeBufferGeometries(graveMoundGeos);
+  const graveMoundMesh = new THREE.Mesh(mergedGraveMoundGeo, graveSoilMat);
+  graveMoundMesh.castShadow = true;
+  graveMoundMesh.receiveShadow = true;
+  group.add(graveMoundMesh);
+}
+
+function buildLobbyRitualFirePits(group, cx, cz) {
+  // 6 small low-poly stone fire pits forming a circular ritual ground around center stump at radius 55
+  // Clear, wide walkway gap on player spawn side (flanked by Fire Pit 6 and Fire Pit 1)
+  const pitStoneMat = new THREE.MeshStandardMaterial({
+    color: 0x333538,
+    roughness: 0.92,
+    metalness: 0.08,
+    flatShading: true
+  });
+  const coalMat = new THREE.MeshStandardMaterial({
+    color: 0x181514, // dark charred ash & coal
+    roughness: 0.95,
+    metalness: 0.05,
+    flatShading: true
+  });
+
+  const flameMatOrange = new THREE.MeshBasicMaterial({ color: 0xff8800 });
+  const flameMatRed = new THREE.MeshBasicMaterial({ color: 0xff2800 });
+  const flameMatYellow = new THREE.MeshBasicMaterial({ color: 0xffe033 });
+
+  // Walkway gap centered towards spawn side (approx -2.25 rad, ~-129°)
+  const walkwayAngle = -2.25;
+  const gapWidth = 1.12; // ~64 degrees opening chord ~57 units wide
+  const step = (Math.PI * 2 - gapWidth) / 5; // 1.032 rad between other 5 pits
+
+  for (let i = 0; i < 6; i++) {
+    const ang = walkwayAngle + (gapWidth * 0.5) + i * step;
+    const px = cx + Math.cos(ang) * 55;
+    const pz = cz + Math.sin(ang) * 55;
+
+    const pitGroup = new THREE.Group();
+    pitGroup.position.set(px, 0.35, pz);
+
+    // Weathered circular stone fire pit basin (8 chunky stone blocks in an octagon)
+    const basinGeo = new THREE.CylinderGeometry(3.5, 3.8, 1.4, 8, 1, false);
+    basinGeo.translate(0, 0.7, 0);
+    const basinMesh = new THREE.Mesh(basinGeo, pitStoneMat);
+    basinMesh.castShadow = true;
+    basinMesh.receiveShadow = true;
+    pitGroup.add(basinMesh);
+
+    // Charred ash & coals bed
+    const coalGeo = new THREE.CylinderGeometry(2.3, 2.6, 0.6, 8);
+    coalGeo.translate(0, 0.9, 0);
+    const coalMesh = new THREE.Mesh(coalGeo, coalMat);
+    pitGroup.add(coalMesh);
+
+    // 2-3 unlit flame cones gently bobbing and scaling (zero particle systems)
+    const fc1 = new THREE.Mesh(new THREE.ConeGeometry(0.75, 2.4, 5), flameMatOrange);
+    fc1.position.set(0, 2.1, 0);
+    pitGroup.add(fc1);
+    lobbyFlamesList.push({ mesh: fc1, baseY: 2.1, speed: 4.5, phase: i * 1.1, bobAmp: 0.16, baseScaleY: 1.0, baseScaleXZ: 1.0, isRitual: true });
+
+    const fc2 = new THREE.Mesh(new THREE.ConeGeometry(0.52, 1.8, 4), flameMatRed);
+    fc2.position.set(0.35, 1.8, 0.25);
+    pitGroup.add(fc2);
+    lobbyFlamesList.push({ mesh: fc2, baseY: 1.8, speed: 5.4, phase: i * 1.1 + 1.3, bobAmp: 0.14, baseScaleY: 1.0, baseScaleXZ: 1.0, isRitual: true });
+
+    const fc3 = new THREE.Mesh(new THREE.ConeGeometry(0.36, 1.5, 4), flameMatYellow);
+    fc3.position.set(-0.3, 2.2, -0.2);
+    pitGroup.add(fc3);
+    lobbyFlamesList.push({ mesh: fc3, baseY: 2.2, speed: 6.2, phase: i * 1.1 + 2.5, bobAmp: 0.12, baseScaleY: 1.0, baseScaleXZ: 1.0, isRitual: true });
+
+    group.add(pitGroup);
+  }
+
+  // ONLY 1 shared, subtle flickering warm-orange PointLight over the center ritual ring
+  lobbyRitualLight = new THREE.PointLight(0xff7a22, 75, 160, 1.8);
+  lobbyRitualLight.position.set(cx, 4.5, cz);
+  lobbyRitualLight.castShadow = false;
+  group.add(lobbyRitualLight);
+}
+
+function updateLobbyFireFlames(dt) {
+  if (!isPlayerInLobbyArea()) return;
+  const time = performance.now() * 0.001;
+
+  // Continuously check every frame whether ANY player (local or remote) is inside ritual circle (radius <= 56)
+  let playerInRitual = false;
+  if (hasJoined && Math.hypot(localX - LOBBY_COMPUTER_X, localZ - LOBBY_COMPUTER_Z) <= 56) {
+    playerInRitual = true;
+  }
+  if (!playerInRitual && players) {
+    for (const pid in players) {
+      const pl = players[pid];
+      if (!pl) continue;
+      const pm = playerMeshes[pid];
+      const px = pm ? pm.position.x : pl.x;
+      const pz = pm ? pm.position.z : pl.z;
+      if (px !== undefined && pz !== undefined) {
+        if (Math.hypot(px - LOBBY_COMPUTER_X, pz - LOBBY_COMPUTER_Z) <= 56) {
+          playerInRitual = true;
+          break;
+        }
+      }
+    }
+  }
+
+  // Smoothly lerp ritual flare factor: stays at 1.0 continuously while anyone is inside (no timer calm down),
+  // and ONLY when ALL players step outside does it smoothly lerp back down to 0.0
+  const targetFlare = playerInRitual ? 1.0 : 0.0;
+  const flareLerpRate = playerInRitual ? 4.0 : 2.0;
+  lobbyRitualFlare += (targetFlare - lobbyRitualFlare) * Math.min(1.0, (dt || 0.016) * flareLerpRate);
+
+  // 1. Bob and scale flame cones across torches and fire pits
+  for (let i = 0; i < lobbyFlamesList.length; i++) {
+    const f = lobbyFlamesList[i];
+    if (f.isRitual) {
+      // 6 ritual fire pits: violent, roaring flare surging to ~2.0x-2.4x normal height
+      // with rapid, aggressive flickering, pulsing width, and erratic vertical dancing
+      const heightMult = 1.0 + lobbyRitualFlare * 1.25; // surges up to ~2.25x normal height
+      const livelySpeed = 1.0 + lobbyRitualFlare * 1.85; // rapid aggressive flickering
+      const t = time * f.speed * livelySpeed + f.phase;
+
+      // Erratic vertical dancing harmonic noise
+      const erraticDance = (Math.sin(t * 3.4) * 0.35 + Math.cos(t * 6.1) * 0.28 + Math.sin(t * 9.7) * 0.18) * lobbyRitualFlare;
+      const bob = (Math.sin(t) * f.bobAmp) * (1.0 + lobbyRitualFlare * 0.5) + erraticDance * 0.45;
+
+      // Rapid height flare and aggressive flame tip stretching
+      const flameFlickerY = (Math.sin(t * 2.8) * 0.24 + Math.cos(t * 5.3) * 0.18) * (0.20 + lobbyRitualFlare * 0.50);
+      const scaleY = f.baseScaleY * heightMult * (1.0 + flameFlickerY);
+
+      // Pulsing width expanding and contracting violently
+      const flamePulseXZ = (Math.cos(t * 2.2) * 0.18 + Math.sin(t * 4.7) * 0.14) * (0.15 + lobbyRitualFlare * 0.35);
+      const scaleXZ = f.baseScaleXZ * (1.0 + lobbyRitualFlare * 0.40) * (1.0 + flamePulseXZ);
+
+      f.mesh.position.y = f.baseY + bob;
+      f.mesh.scale.set(scaleXZ, scaleY, scaleXZ);
+    } else {
+      // Corner wall torches remain normal
+      const t = time * f.speed + f.phase;
+      const bob = Math.sin(t) * f.bobAmp;
+      const scaleY = f.baseScaleY * (1 + Math.sin(t * 1.6) * 0.22);
+      const scaleXZ = f.baseScaleXZ * (1 + Math.cos(t * 1.3) * 0.16);
+      f.mesh.position.y = f.baseY + bob;
+      if (f.mesh.isSprite) {
+        f.mesh.scale.set(scaleXZ, scaleY, 1.0);
+      } else {
+        f.mesh.scale.set(scaleXZ, scaleY, scaleXZ);
+      }
+    }
+  }
+
+  // 2. Existing 1 shared center ritual PointLight: significantly boosted intensity and range with rapid warm-orange flicker
+  if (lobbyRitualLight) {
+    const baseIntensity = 75 + lobbyRitualFlare * 175; // calm 75 -> violent roaring ~250
+    const targetDistance = 160 + lobbyRitualFlare * 140; // calm 160 -> violent wide reach 300
+    const flickerFreq = 1.0 + lobbyRitualFlare * 1.6;
+    const flicker = (
+      Math.sin(time * 13.8 * flickerFreq) * 16.0 +
+      Math.cos(time * 24.7 * flickerFreq) * 12.0 +
+      Math.sin(time * 39.2 * flickerFreq) * 8.0
+    ) * (1.0 + lobbyRitualFlare * 1.2);
+
+    lobbyRitualLight.intensity = Math.max(35, baseIntensity + flicker);
+    lobbyRitualLight.distance = targetDistance;
+  }
 }
 
 function createLobbyBloodMoon(cx, cz) {
@@ -3032,7 +3961,22 @@ function createStagingLobbyVisuals() {
   const group = new THREE.Group(); group.name = 'stagingLobbyVisuals';
   const cx = (LOBBY_AREA.minX + LOBBY_AREA.maxX) / 2, cz = (LOBBY_AREA.minZ + LOBBY_AREA.maxZ) / 2;
 
-  // Dark matte earthy soil floor surface (#1e1814 - #28211b, roughness 0.95, metalness 0.0)
+  lobbyFlamesList.length = 0;
+  lobbyRitualLight = null;
+  lobbyRitualFlare = 0.0;
+
+  // Single flat, unlit pitch-black ground plane extending well past outer dead trees into FogExp2 mist (zero FPS hit)
+  const skirtMat = new THREE.MeshBasicMaterial({
+    color: 0x030305,
+    fog: true
+  });
+  const groundSkirt = new THREE.Mesh(new THREE.PlaneGeometry(1600, 1600), skirtMat);
+  groundSkirt.rotation.x = -Math.PI / 2;
+  groundSkirt.position.set(cx, 0.18, cz);
+  groundSkirt.receiveShadow = false;
+  group.add(groundSkirt);
+
+  // Dark matte earthy soil floor surface (#1e1814 - #28211b) with painted faint weathered pale-ash ritual circle
   const soilTexture = createLobbyDarkSoilTexture();
   const floorMat = new THREE.MeshStandardMaterial({
     color: 0x241d18,
@@ -3047,13 +3991,11 @@ function createStagingLobbyVisuals() {
   floor.receiveShadow = true;
   group.add(floor);
 
-  // Perimeter boundary walls
-  const wallMat = new THREE.MeshStandardMaterial({ color: 0x2a6b80, emissive: 0x0c2730, transparent: true, opacity: 0.82 });
-  [[400, 12, cx, cz - 200], [400, 12, cx, cz + 200], [12, 400, cx - 200, cz], [12, 400, cx + 200, cz]].forEach(([w, d, x, z]) => {
-    const m = new THREE.Mesh(new THREE.BoxGeometry(w, 65, d), wallMat);
-    m.position.set(x, 32, z);
-    group.add(m);
-  });
+  // Weathered dark-gray graveyard stone walls, rusted iron fence spikes, dead forest silhouette & corner torches
+  buildLobbyGraveyardWalls(group, cx, cz);
+
+  // 6 small stone fire pits in a circular ritual ring around the stump with wide walkway gap on spawn side
+  buildLobbyRitualFirePits(group, cx, cz);
 
   // Blood-Red Moon with subtle crimson halo visible high in the lobby night sky
   const bloodMoon = createLobbyBloodMoon(cx, cz);
@@ -4733,6 +5675,14 @@ function wouldCollideXZ(x, z, radius) {
     const dx = x - LOBBY_COMPUTER_X;
     const dz = z - LOBBY_COMPUTER_Z;
     if (dx * dx + dz * dz < minDist * minDist) return true;
+
+    for (let i = 0; i < lobbyObstacleColliders.length; i++) {
+      const obs = lobbyObstacleColliders[i];
+      const mDist = 4 + obs.radius;
+      const ox = x - obs.x;
+      const oz = z - obs.z;
+      if (ox * ox + oz * oz < mDist * mDist) return true;
+    }
   }
   for (const obj of map) {
     if (circleRectCollisionXZ(x, z, radius, obj.x, obj.y, obj.width, obj.height)) return true;
@@ -4749,7 +5699,7 @@ function constrainPosition(x, z, radius) {
   let newX = Math.max(minX, Math.min(maxX, x));
   let newZ = Math.max(minZ, Math.min(maxZ, z));
 
-  // Solid cylindrical collision hitbox on lobby tree trunk (ONLY active while in lobby)
+  // Solid cylindrical collision hitbox on lobby tree trunk & lobby obstacles (ONLY active while in lobby)
   const inLobby = (matchState === 'waiting') || (currentZone && (currentZone.id === LOBBY_AREA.id || currentZone.id === 'stagingLobby'));
   if (inLobby) {
     const trunkRadius = LOBBY_TRUNK_COLLISION_RADIUS; // solid cylinder tightly hugging trunk & inner roots
@@ -4761,6 +5711,20 @@ function constrainPosition(x, z, radius) {
       const dist = Math.sqrt(distSq) || 0.001;
       newX = LOBBY_COMPUTER_X + (cdx / dist) * minDist;
       newZ = LOBBY_COMPUTER_Z + (cdz / dist) * minDist;
+    }
+
+    const playerRadius = 4;
+    for (let i = 0; i < lobbyObstacleColliders.length; i++) {
+      const obs = lobbyObstacleColliders[i];
+      const mDist = playerRadius + obs.radius;
+      const ox = newX - obs.x;
+      const oz = newZ - obs.z;
+      const oDistSq = ox * ox + oz * oz;
+      if (oDistSq < mDist * mDist) {
+        const oDist = Math.sqrt(oDistSq) || 0.001;
+        newX = obs.x + (ox / oDist) * mDist;
+        newZ = obs.z + (oz / oDist) * mDist;
+      }
     }
   }
 
@@ -4800,7 +5764,7 @@ function constrainPosition(x, z, radius) {
     if (!collided) break;
   }
 
-  // Re-verify trunk cylinder & boundaries after pushout
+  // Re-verify trunk cylinder & obstacles & boundaries after pushout
   if (inLobby) {
     const trunkRadius = LOBBY_TRUNK_COLLISION_RADIUS;
     const minDist = trunkRadius + radius;
@@ -4811,6 +5775,20 @@ function constrainPosition(x, z, radius) {
       const dist = Math.sqrt(distSq) || 0.001;
       newX = LOBBY_COMPUTER_X + (cdx / dist) * minDist;
       newZ = LOBBY_COMPUTER_Z + (cdz / dist) * minDist;
+    }
+
+    const playerRadius = 4;
+    for (let i = 0; i < lobbyObstacleColliders.length; i++) {
+      const obs = lobbyObstacleColliders[i];
+      const mDist = playerRadius + obs.radius;
+      const ox = newX - obs.x;
+      const oz = newZ - obs.z;
+      const oDistSq = ox * ox + oz * oz;
+      if (oDistSq < mDist * mDist) {
+        const oDist = Math.sqrt(oDistSq) || 0.001;
+        newX = obs.x + (ox / oDist) * mDist;
+        newZ = obs.z + (oz / oDist) * mDist;
+      }
     }
   }
 
@@ -6765,6 +7743,10 @@ function closeHostSettings() {
 function syncHostSettingsSelects() {
   if (settingsZoneSelect) settingsZoneSelect.value = roomSettingsZoneId;
   if (settingsTimeSelect) settingsTimeSelect.value = String(selectedTimeLimit);
+  const hunterSelect = document.getElementById('settingsHunterFogSelect');
+  const propSelect = document.getElementById('settingsPropFogSelect');
+  if (hunterSelect && window.__activeHunterFog) hunterSelect.value = String(window.__activeHunterFog);
+  if (propSelect && window.__activePropFog) propSelect.value = String(window.__activePropFog);
 }
 
 function updateLobbyComputerInteraction() {
@@ -6898,7 +7880,19 @@ if (settingsApplyBtn) {
     if (!socket || !myIsHost) return;
     const zoneId = settingsZoneSelect ? settingsZoneSelect.value : 'oldCityCenter';
     const timeLimit = Number.parseInt(settingsTimeSelect ? settingsTimeSelect.value : '300', 10);
-    socket.emit('updateRoomSettings', { zoneId, timeLimit });
+    const hunterSelect = document.getElementById('settingsHunterFogSelect');
+    const propSelect = document.getElementById('settingsPropFogSelect');
+    const hunterFogDistance = hunterSelect ? parseInt(hunterSelect.value, 10) || 550 : 550;
+    const propFogDistance = propSelect ? parseInt(propSelect.value, 10) || 200 : 200;
+    window.__activeHunterFog = hunterFogDistance;
+    window.__activePropFog = propFogDistance;
+    socket.emit('updateRoomSettings', { zoneId, timeLimit, hunterFogDistance, propFogDistance });
+    if (typeof window.__updateRoleFog === 'function') {
+      try { window.__updateRoleFog(myRole, amAlive, matchState); } catch (e) {}
+    }
+    if (matchState !== 'waiting') {
+      restoreInGameFog();
+    }
     closeHostSettings();
   });
 }
@@ -9124,6 +10118,11 @@ function attachSocketListeners() {
     const initZone = data.zone || (players[myId] && ZONE_DEFINITIONS[players[myId].zoneId]) || ZONE_DEFINITIONS.oldCityCenter;
     roomSettingsZoneId = initZone.id; lobbyMapName = initZone.name;
     if (typeof data.timeLimit === 'number') selectedTimeLimit = data.timeLimit;
+    if (typeof data.hunterFogDistance === 'number') window.__activeHunterFog = data.hunterFogDistance;
+    if (typeof data.propFogDistance === 'number') window.__activePropFog = data.propFogDistance;
+    if (!joiningAsWaitingSpectator) {
+      restoreInGameFog();
+    }
     currentRoomCode = data.roomCode || null;
     if (roomCodeDisplay) roomCodeDisplay.textContent = currentRoomCode ? currentRoomCode : 'Public Match';
     if (data.matchState === 'waiting') setRoomCodeHudText(currentRoomCode);
@@ -9545,9 +10544,14 @@ function attachSocketListeners() {
       selectedTimeLimit = data.timeLimit; originalDuration = data.timeLimit;
       if (matchState === 'waiting') timeLeft = data.timeLimit;
     }
+    if (typeof data.hunterFogDistance === 'number') window.__activeHunterFog = data.hunterFogDistance;
+    if (typeof data.propFogDistance === 'number') window.__activePropFog = data.propFogDistance;
     if (data.disguiseProps) setDisguiseProps(data.disguiseProps);
     syncHostSettingsSelects(); updateMapInfo(); updateTimerDisplay(); updateLobbyUi();
     updateDisguiseHotbarVisibility();
+    if (matchState !== 'waiting') {
+      restoreInGameFog();
+    }
   });
 
   socket.on('matchOver', (data) => {
@@ -9583,6 +10587,8 @@ function attachSocketListeners() {
     if (typeof data.timeLeft === 'number') timeLeft = data.timeLeft;
     if (typeof data.originalDuration === 'number') originalDuration = data.originalDuration;
     if (typeof data.timeLimit === 'number') selectedTimeLimit = data.timeLimit;
+    if (typeof data.hunterFogDistance === 'number') window.__activeHunterFog = data.hunterFogDistance;
+    if (typeof data.propFogDistance === 'number') window.__activePropFog = data.propFogDistance;
     if (typeof data.timeOfDay === 'number') {
       reconcileTimeOfDay(data.timeOfDay, data.cycleDurationMs);
     }
@@ -9592,6 +10598,10 @@ function attachSocketListeners() {
     const serverDistrictZone = data.zone || (me && me.zone) || (me && ZONE_DEFINITIONS[me.zoneId]) || ZONE_DEFINITIONS.oldCityCenter;
     currentZone = shouldUseLobby ? LOBBY_AREA : serverDistrictZone;
     updateMapInfo(); createZoneVisuals(currentZone);
+
+    if (!shouldUseLobby) {
+      restoreInGameFog();
+    }
 
     if (me) {
       myRole = me.role; amAlive = me.alive; myHealth = me.health != null ? me.health : 100; isDisguised = me.isProp;
@@ -10780,6 +11790,7 @@ function animate() {
 
   updateLobbyComputerInteraction();
   updateLobbyTreeHandModel(dt);
+  updateLobbyFireFlames(dt);
 
   updateAimDownSights(dt); updateFirstPersonWeapon(dt); updateCrouch(dt); updateHealProgress(); updateReload();
   updateDamageFlash(); updateDisguiseNotification(); updateMeleeIndicator(); updateTracers();
