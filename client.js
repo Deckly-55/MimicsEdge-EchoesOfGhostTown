@@ -782,6 +782,7 @@ const btnZonesBack = document.getElementById('btn-zones-back');
 const roomCodeInput = document.getElementById('room-code-input');
 const joinErrorEl = document.getElementById('join-error');
 const roomCodeDisplay = document.getElementById('room-code-display');
+const lobbyRoom = document.getElementById('lobby-room');
 const deathScreen = document.getElementById('death-screen');
 const hudHint = document.getElementById('hint');
 const hudRoleDisplay = document.getElementById('roleDisplay');
@@ -5018,6 +5019,8 @@ function showMainMenuRoot() {
   hideHud();
   if (crosshair) crosshair.classList.add('hidden');
   if (roomCodeBar) roomCodeBar.classList.add('hidden');
+  if (copyRoomCodeBtn) copyRoomCodeBtn.classList.add('hidden');
+  if (lobbyRoom) lobbyRoom.classList.add('hidden');
   if (lobbyPanel) lobbyPanel.classList.add('hidden');
   if (lockHint) lockHint.classList.add('hidden');
   if (controls) controls.unlock();
@@ -5094,6 +5097,9 @@ function hideHud() {
   if (lockHint) lockHint.classList.add('hidden');
   if (weaponHud) weaponHud.classList.add('hidden');
   if (healProgressContainer) healProgressContainer.classList.add('hidden');
+  if (roomCodeBar) roomCodeBar.classList.add('hidden');
+  if (copyRoomCodeBtn) copyRoomCodeBtn.classList.add('hidden');
+  if (lobbyRoom) lobbyRoom.classList.add('hidden');
   updateDisguiseHotbarVisibility();
 }
 
@@ -5113,12 +5119,14 @@ function updateLobbyUi() {
   }
   if (startMatchBtn) startMatchBtn.classList.toggle('hidden', !(waiting && isPrivateRoom && isRoomHost));
 
-  const showRoomCode = isPrivateRoom && hasJoined && !!currentRoomCode;
+  const showRoomCode = waiting && isPrivateRoom && hasJoined && !!currentRoomCode;
   if (roomCodeBar) {
     if (showRoomCode) setRoomCodeHudText(currentRoomCode);
+    else setRoomCodeHudText(null);
     roomCodeBar.classList.toggle('hidden', !showRoomCode);
   }
-  if (copyRoomCodeBtn) copyRoomCodeBtn.classList.toggle('hidden', !(showRoomCode && myIsHost));
+  if (copyRoomCodeBtn) copyRoomCodeBtn.classList.toggle('hidden', !showRoomCode);
+  if (lobbyRoom) lobbyRoom.classList.toggle('hidden', !(waiting && hasJoined));
   if (window.__gameMusicController) window.__gameMusicController.syncState();
 }
 
@@ -5129,7 +5137,8 @@ function setRoomCodeHudText(code) {
     return;
   }
   roomCodeSmallText.innerHTML = `ROOM: <span class="rc-code"></span>`;
-  roomCodeSmallText.querySelector('.rc-code').textContent = code;
+  const codeSpan = roomCodeSmallText.querySelector('.rc-code');
+  if (codeSpan) codeSpan.textContent = code;
 }
 
 function isInputOrModalActive() {
@@ -7549,6 +7558,9 @@ function leaveMatchToMainMenu() {
   currentRoomCode = null; isPrivateRoom = false; isRoomHost = false; myIsHost = false;
   setRoomCodeHudText(null);
   if (roomCodeDisplay) roomCodeDisplay.textContent = '—';
+  if (roomCodeBar) roomCodeBar.classList.add('hidden');
+  if (copyRoomCodeBtn) copyRoomCodeBtn.classList.add('hidden');
+  if (lobbyRoom) lobbyRoom.classList.add('hidden');
   socket.emit('requestWallet', persistentPlayerId);
   showMainMenuRoot();
   if (window.__gameMusicController) window.__gameMusicController.syncState();
@@ -7844,7 +7856,8 @@ function attachSocketListeners() {
     if (typeof data.timeLimit === 'number') selectedTimeLimit = data.timeLimit;
     currentRoomCode = data.roomCode || null;
     if (roomCodeDisplay) roomCodeDisplay.textContent = currentRoomCode ? currentRoomCode : 'Public Match';
-    setRoomCodeHudText(currentRoomCode);
+    if (data.matchState === 'waiting') setRoomCodeHudText(currentRoomCode);
+    else setRoomCodeHudText(null);
 
     if (typeof data.timeLeft === 'number') timeLeft = data.timeLeft;
     if (typeof data.originalDuration === 'number') originalDuration = data.originalDuration;
@@ -8290,6 +8303,12 @@ function attachSocketListeners() {
   socket.on('matchStarted', (data) => {
     hideMatchOver(); hideDeathScreen(); stopIntermissionCountdown(); closeHostSettings();
     matchState = data.state || 'playing';
+    if (matchState !== 'waiting') {
+      if (roomCodeBar) roomCodeBar.classList.add('hidden');
+      if (copyRoomCodeBtn) copyRoomCodeBtn.classList.add('hidden');
+      if (lobbyRoom) lobbyRoom.classList.add('hidden');
+      setRoomCodeHudText(null);
+    }
     if (window.__gameMusicController) window.__gameMusicController.syncState();
     if (typeof data.timeLeft === 'number') timeLeft = data.timeLeft;
     if (typeof data.originalDuration === 'number') originalDuration = data.originalDuration;
