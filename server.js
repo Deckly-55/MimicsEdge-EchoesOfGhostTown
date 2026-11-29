@@ -1388,8 +1388,28 @@ const DEFAULT_PRIVATE_TIME_LIMIT = 300;
 const DEFAULT_HUNTER_FOG_DISTANCE = 550;
 const DEFAULT_PROP_FOG_DISTANCE = 200;
 
+const DAY_CYCLE_DURATION_MS = 120000;
+
 function getRoomState(roomName) {
   return roomStates.get(roomName) || null;
+}
+
+function getRoomTimeOfDay(room) {
+  const rs = (typeof room === 'string') ? roomStates.get(room) : room;
+  if (!rs) return 0;
+  if (!rs.dayCycleStartTime) rs.dayCycleStartTime = Date.now();
+  const elapsed = (Date.now() - rs.dayCycleStartTime) % DAY_CYCLE_DURATION_MS;
+  const progress = (elapsed < 0 ? elapsed + DAY_CYCLE_DURATION_MS : elapsed) / DAY_CYCLE_DURATION_MS;
+  return progress;
+}
+
+function getTimeSyncPayload(room) {
+  const rs = (typeof room === 'string') ? roomStates.get(room) : room;
+  return {
+    timeOfDay: getRoomTimeOfDay(rs),
+    cycleDurationMs: DAY_CYCLE_DURATION_MS,
+    serverTime: Date.now()
+  };
 }
 
 function randomGlobalTimeLimit() {
@@ -1421,7 +1441,8 @@ function getOrCreateRoomState(roomName, zone, requestedTimeLimit, hostId) {
     resetTimeout: null,
     intermissionSeconds: INTERMISSION_SECONDS,
     hunterFogDistance,
-    propFogDistance
+    propFogDistance,
+    dayCycleStartTime: Date.now()
   };
   roomStates.set(roomName, rs);
   return rs;
@@ -1520,8 +1541,12 @@ function startRoom(roomName) {
     originalDuration: rs.originalDuration,
     state: rs.state,
     hunterFogDistance: rs.hunterFogDistance || DEFAULT_HUNTER_FOG_DISTANCE,
-    propFogDistance: rs.propFogDistance || DEFAULT_PROP_FOG_DISTANCE
+    propFogDistance: rs.propFogDistance || DEFAULT_PROP_FOG_DISTANCE,
+    timeOfDay: getRoomTimeOfDay(rs),
+    cycleDurationMs: DAY_CYCLE_DURATION_MS,
+    serverTime: Date.now()
   });
+  io.to(roomName).emit('timeSync', getTimeSyncPayload(rs));
   io.to(roomName).emit('disguiseProps', disguiseProps);
   io.to(roomName).emit('stateUpdate', buildStateUpdatePayload(roomName)); broadcastLeaderboard(roomName); broadcastTimeUpdate(roomName); sendRadarAfterStateChange();
 }
@@ -1592,8 +1617,12 @@ function resetRoom(roomName) {
     originalDuration: rs.originalDuration,
     state: rs.state,
     hunterFogDistance: rs.hunterFogDistance || DEFAULT_HUNTER_FOG_DISTANCE,
-    propFogDistance: rs.propFogDistance || DEFAULT_PROP_FOG_DISTANCE
+    propFogDistance: rs.propFogDistance || DEFAULT_PROP_FOG_DISTANCE,
+    timeOfDay: getRoomTimeOfDay(rs),
+    cycleDurationMs: DAY_CYCLE_DURATION_MS,
+    serverTime: Date.now()
   });
+  io.to(roomName).emit('timeSync', getTimeSyncPayload(rs));
   io.to(roomName).emit('disguiseProps', disguiseProps);
   io.to(roomName).emit('stateUpdate', buildStateUpdatePayload(roomName));
   broadcastLeaderboard(roomName);
@@ -1623,6 +1652,14 @@ setInterval(function tickRoomTimers() {
     } else broadcastTimeUpdate(roomName);
   }
 }, 1000);
+
+setInterval(function broadcastRoomTimeSync() {
+  for (const [roomName, rs] of roomStates.entries()) {
+    if (roomPlayerCount(roomName) > 0) {
+      io.to(roomName).emit('timeSync', getTimeSyncPayload(rs));
+    }
+  }
+}, 5000);
 
 const ROOM_CODE_CHARS = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
 const ROOM_CODE_LENGTH = 4;
@@ -3094,7 +3131,10 @@ io.on('connection', async (socket) => {
       originalDuration: roomState.originalDuration,
       matchState: roomState.state,
       hunterFogDistance: roomState.hunterFogDistance || DEFAULT_HUNTER_FOG_DISTANCE,
-      propFogDistance: roomState.propFogDistance || DEFAULT_PROP_FOG_DISTANCE
+      propFogDistance: roomState.propFogDistance || DEFAULT_PROP_FOG_DISTANCE,
+      timeOfDay: getRoomTimeOfDay(roomState),
+      cycleDurationMs: DAY_CYCLE_DURATION_MS,
+      serverTime: Date.now()
     });
     socket.emit('disguiseProps', disguiseProps);
 
@@ -3105,6 +3145,7 @@ io.on('connection', async (socket) => {
       state: roomState.state,
       intermissionSeconds: roomState.intermissionSeconds || INTERMISSION_SECONDS
     });
+    socket.emit('timeSync', getTimeSyncPayload(roomState));
 
     emitRadarData(socket);
     emitWallet(socket, players[socket.id]);

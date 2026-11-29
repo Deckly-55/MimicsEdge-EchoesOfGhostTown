@@ -1641,6 +1641,10 @@ const tmpMinimapDir = new THREE.Vector3();
 const npcScratch = new THREE.Vector3();
 
 const DAY_CYCLE_MS       = 120000;
+let clientTimeOfDay      = 0.0;
+let clientCycleDurationMs = DAY_CYCLE_MS;
+let hasReceivedTimeSync  = false;
+
 const SUN_ORBIT_RADIUS   = 1800;
 const SUN_DISTANCE_Y     = 2200;
 const DAYTIME_INTENSITY  = 0.9;
@@ -1662,10 +1666,42 @@ function sunElevationToDaylight(height) {
   return THREE.MathUtils.clamp(height * SUN_WARMUP_SPEED, 0, 1);
 }
 
+function reconcileTimeOfDay(targetTimeOfDay, cycleDuration) {
+  if (typeof cycleDuration === 'number' && Number.isFinite(cycleDuration) && cycleDuration > 0) {
+    clientCycleDurationMs = cycleDuration;
+  }
+  if (typeof targetTimeOfDay !== 'number' || !Number.isFinite(targetTimeOfDay)) {
+    return;
+  }
+
+  const normalizedTarget = ((targetTimeOfDay % 1.0) + 1.0) % 1.0;
+
+  if (!hasReceivedTimeSync) {
+    clientTimeOfDay = normalizedTarget;
+    hasReceivedTimeSync = true;
+    return;
+  }
+
+  let diff = normalizedTarget - clientTimeOfDay;
+  while (diff < -0.5) diff += 1.0;
+  while (diff > 0.5) diff -= 1.0;
+
+  if (Math.abs(diff) > 0.05) {
+    clientTimeOfDay = normalizedTarget;
+  } else {
+    clientTimeOfDay = ((clientTimeOfDay + diff * 0.25) % 1.0 + 1.0) % 1.0;
+  }
+}
+
 function updateDayNightCycle(dt) {
   if (!directionalLight || !hemisphereLight || !sunTarget) return;
 
-  const dayPhase = (performance.now() % DAY_CYCLE_MS) / DAY_CYCLE_MS;
+  if (typeof dt === 'number' && Number.isFinite(dt) && dt > 0 && clientCycleDurationMs > 0) {
+    clientTimeOfDay = (clientTimeOfDay + dt / (clientCycleDurationMs / 1000)) % 1.0;
+    if (clientTimeOfDay < 0) clientTimeOfDay += 1.0;
+  }
+
+  const dayPhase = clientTimeOfDay;
   const angle = dayPhase * Math.PI * 2;
 
   _sunPos.set(
@@ -7827,6 +7863,13 @@ function attachSocketListeners() {
     if (typeof data.timeLeft === 'number') timeLeft = data.timeLeft;
     if (typeof data.originalDuration === 'number') originalDuration = data.originalDuration;
     if (data.matchState) matchState = data.matchState;
+    if (typeof data.timeOfDay === 'number') {
+      if (typeof data.cycleDurationMs === 'number' && data.cycleDurationMs > 0) {
+        clientCycleDurationMs = data.cycleDurationMs;
+      }
+      clientTimeOfDay = ((data.timeOfDay % 1.0) + 1.0) % 1.0;
+      hasReceivedTimeSync = true;
+    }
     updateTimerDisplay();
     if (matchState !== 'ended') hideMatchOver();
 
@@ -8220,6 +8263,12 @@ function attachSocketListeners() {
     updateTimerDisplay(); updateLobbyUi();
   });
 
+  socket.on('timeSync', (data) => {
+    if (data && typeof data.timeOfDay === 'number') {
+      reconcileTimeOfDay(data.timeOfDay, data.cycleDurationMs);
+    }
+  });
+
   socket.on('roomSettingsChanged', (data) => {
     const zone = data.zone || (data.zoneId && ZONE_DEFINITIONS[data.zoneId]) || ZONE_DEFINITIONS.oldCityCenter;
     roomSettingsZoneId = zone.id; lobbyMapName = zone.name;
@@ -8259,6 +8308,9 @@ function attachSocketListeners() {
     if (typeof data.timeLeft === 'number') timeLeft = data.timeLeft;
     if (typeof data.originalDuration === 'number') originalDuration = data.originalDuration;
     if (typeof data.timeLimit === 'number') selectedTimeLimit = data.timeLimit;
+    if (typeof data.timeOfDay === 'number') {
+      reconcileTimeOfDay(data.timeOfDay, data.cycleDurationMs);
+    }
     if (data.players) players = data.players;
     const me = players[myId];
     const shouldUseLobby = matchState === 'waiting' || (me && me.role === 'waiting');
