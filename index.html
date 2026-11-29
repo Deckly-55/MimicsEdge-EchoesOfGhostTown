@@ -3137,7 +3137,7 @@
   .preview-skin-name { margin: 11px 0 10px; color: #eaf8ff; font-size: 13px; font-weight: 800; text-align: center; }
   .preview-loadout { display: grid; gap: 6px; }
   .preview-slot { display: flex; justify-content: space-between; gap: 8px; padding: 6px 7px; border-radius: 6px; background: rgba(255, 255, 255, 0.045); font-size: 10px; }
-  .preview-slot-label { color: #8fa1b1; text-transform: uppercase; letter-spacing: 0.08em; }
+  .preview-slot-label { color: #8fa1b1; text-transform: none; font-weight: 700; letter-spacing: 0.04em; white-space: nowrap; }
   .preview-slot-value { min-width: 0; overflow: hidden; color: #dcecff; text-align: right; text-overflow: ellipsis; white-space: nowrap; display: inline-flex; align-items: center; gap: 6px; justify-content: flex-end; }
   .preview-gear-thumb { width: 20px; height: 20px; flex: 0 0 auto; object-fit: cover; border-radius: 5px; border: 1px solid rgba(151, 188, 218, 0.25); box-shadow: 0 1px 4px rgba(0, 0, 0, 0.4); vertical-align: middle; }
   .preview-gear-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -3145,20 +3145,233 @@
   .inventory-main { min-width: 0; }
   .inventory-loadout-slots {
     margin-bottom: 18px;
-    padding: 13px;
-    background: rgba(10, 17, 26, 0.72);
-    border: 1px solid rgba(102, 204, 255, 0.18);
+    padding: 14px;
+    background: rgba(10, 17, 26, 0.78);
+    border: 1px solid rgba(102, 204, 255, 0.22);
     border-radius: 13px;
+    box-shadow: 0 4px 18px rgba(0, 0, 0, 0.5);
   }
-  .inventory-loadout-heading { display: flex; justify-content: space-between; align-items: baseline; gap: 10px; margin-bottom: 10px; color: #eaf8ff; font-size: 13px; font-weight: 800; letter-spacing: 0.12em; text-transform: uppercase; }
-  .inventory-loadout-heading small { color: #8194a7; font-size: 10px; font-weight: 500; letter-spacing: 0.04em; text-transform: none; }
-  .loadout-slot-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
-  .loadout-slot-card { min-width: 0; padding: 10px; border: 1px solid rgba(180, 130, 70, 0.25); border-radius: 10px; background: rgba(25, 20, 16, 0.92); box-shadow: inset 0 0 14px rgba(0, 0, 0, 0.6); }
-  .loadout-slot-header { display: flex; align-items: center; gap: 8px; margin-bottom: 5px; }
-  .loadout-slot-header h3 { min-width: 0; margin: 0; overflow: hidden; color: #f5eedf; font-size: 12px; text-overflow: ellipsis; white-space: nowrap; }
-  .loadout-slot-key { flex: 0 0 auto; padding: 3px 6px; border-radius: 4px; background: rgba(241, 196, 15, 0.16); color: #f1c40f; font-family: monospace; font-size: 9px; font-weight: 800; letter-spacing: 0.08em; border: 1px solid rgba(241, 196, 15, 0.35); }
-  .loadout-slot-card > .loadout-slot-current { display: block; margin-bottom: 8px; text-align: left; }
-  .loadout-options { display: flex; flex-wrap: wrap; gap: 6px; }
+  .inventory-loadout-header {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    margin-bottom: 12px;
+  }
+  .inventory-loadout-heading {
+    display: flex;
+    justify-content: space-between;
+    align-items: baseline;
+    gap: 10px;
+    color: #eaf8ff;
+    font-size: 13px;
+    font-weight: 800;
+    letter-spacing: 0.12em;
+    text-transform: uppercase;
+  }
+  .inventory-loadout-heading small {
+    color: #8194a7;
+    font-size: 10px;
+    font-weight: 500;
+    letter-spacing: 0.04em;
+    text-transform: none;
+  }
+  .loadout-target-banner {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    padding: 6px 12px;
+    background: rgba(0, 229, 255, 0.1);
+    border: 1px solid rgba(0, 229, 255, 0.35);
+    border-radius: 6px;
+    font-size: 11px;
+    color: #d2f2ff;
+    width: fit-content;
+    max-width: 100%;
+    box-shadow: 0 0 10px rgba(0, 229, 255, 0.15);
+  }
+  .target-pulse-dot {
+    width: 8px;
+    height: 8px;
+    border-radius: 50%;
+    background: #00e5ff;
+    box-shadow: 0 0 8px #00e5ff;
+    flex-shrink: 0;
+    animation: targetDotPulse 1.4s infinite ease-in-out;
+  }
+  @keyframes targetDotPulse {
+    0%, 100% { transform: scale(1); opacity: 1; }
+    50% { transform: scale(1.35); opacity: 0.6; }
+  }
+  .target-banner-text {
+    font-weight: 600;
+  }
+  .target-banner-text strong {
+    color: #00e5ff;
+    font-weight: 800;
+    letter-spacing: 0.04em;
+  }
+  .target-banner-hint {
+    color: #8fa1b1;
+    font-size: 10px;
+    font-style: italic;
+  }
+
+  .loadout-roles-container {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 12px;
+  }
+  .loadout-role-section {
+    min-width: 0;
+    padding: 10px 12px;
+    border-radius: 10px;
+    background: rgba(16, 22, 30, 0.92);
+    border: 1px solid rgba(180, 130, 70, 0.25);
+    box-shadow: inset 0 0 16px rgba(0, 0, 0, 0.65);
+  }
+  .loadout-role-hunter {
+    border-color: rgba(241, 196, 15, 0.3);
+  }
+  .loadout-role-prop {
+    border-color: rgba(64, 224, 150, 0.3);
+  }
+  .loadout-role-title {
+    display: flex;
+    align-items: center;
+    gap: 7px;
+    margin-bottom: 8px;
+    font-size: 12px;
+    font-weight: 800;
+    letter-spacing: 0.06em;
+    text-transform: uppercase;
+  }
+  .loadout-role-hunter .loadout-role-title {
+    color: #f1c40f;
+  }
+  .loadout-role-prop .loadout-role-title {
+    color: #40e096;
+  }
+  .loadout-role-title .role-icon {
+    font-size: 13px;
+  }
+
+  .loadout-mini-cards-grid {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 8px;
+  }
+  .loadout-mini-slot-card {
+    min-width: 0;
+    padding: 8px;
+    border: 1px solid rgba(180, 130, 70, 0.32);
+    border-radius: 8px;
+    background: rgba(24, 18, 14, 0.92);
+    cursor: pointer;
+    transition: border-color 0.18s ease, box-shadow 0.18s ease, transform 0.15s ease, background 0.18s ease;
+    user-select: none;
+    position: relative;
+  }
+  .loadout-mini-slot-card:hover {
+    background: rgba(36, 26, 20, 0.95);
+    border-color: #ffd700;
+    transform: translateY(-1px);
+    box-shadow: 0 3px 10px rgba(0, 0, 0, 0.6), 0 0 8px rgba(255, 215, 0, 0.25);
+  }
+  .loadout-mini-slot-card.is-active-target {
+    border-color: #00e5ff !important;
+    background: rgba(14, 30, 42, 0.96) !important;
+    box-shadow: 0 0 16px rgba(0, 229, 255, 0.6), inset 0 0 10px rgba(0, 229, 255, 0.25) !important;
+    transform: translateY(-2px);
+  }
+  .slot-card-top {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    margin-bottom: 6px;
+  }
+  .slot-card-key {
+    flex: 0 0 auto;
+    padding: 2px 5px;
+    border-radius: 4px;
+    background: rgba(241, 196, 15, 0.16);
+    color: #f1c40f;
+    font-family: monospace;
+    font-size: 8.5px;
+    font-weight: 800;
+    letter-spacing: 0.08em;
+    border: 1px solid rgba(241, 196, 15, 0.35);
+  }
+  .loadout-mini-slot-card.is-active-target .slot-card-key {
+    background: rgba(0, 229, 255, 0.25);
+    color: #00e5ff;
+    border-color: rgba(0, 229, 255, 0.55);
+  }
+  .slot-card-type {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    color: #dcecff;
+    font-size: 10px;
+    font-weight: 700;
+    text-transform: uppercase;
+    letter-spacing: 0.04em;
+  }
+  .slot-card-body {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
+  .slot-card-thumb-wrap {
+    width: 40px;
+    height: 40px;
+    flex: 0 0 40px;
+    border-radius: 6px;
+    background: rgba(0, 0, 0, 0.5);
+    border: 1px solid rgba(255, 255, 255, 0.12);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    overflow: hidden;
+  }
+  .loadout-mini-slot-card.is-active-target .slot-card-thumb-wrap {
+    border-color: rgba(0, 229, 255, 0.45);
+    background: rgba(0, 15, 25, 0.65);
+  }
+  .slot-card-thumb {
+    width: 100%;
+    height: 100%;
+    object-fit: contain;
+  }
+  .slot-card-info {
+    min-width: 0;
+    flex: 1 1 auto;
+    overflow: hidden;
+    display: flex;
+    flex-direction: column;
+    justify-content: center;
+  }
+  .slot-card-weapon-name {
+    color: #fdf6ec;
+    font-size: 11px;
+    font-weight: 700;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    line-height: 1.25;
+  }
+  .slot-card-status {
+    color: #8194a7;
+    font-size: 8.5px;
+    font-weight: 600;
+    letter-spacing: 0.04em;
+    text-transform: uppercase;
+    margin-top: 2px;
+  }
+  .loadout-mini-slot-card.is-active-target .slot-card-status {
+    color: #00e5ff;
+    font-weight: 800;
+  }
   .loadout-equip-button { max-width: 100%; overflow: hidden; padding: 7px 9px; border: 1px solid rgba(180, 130, 70, 0.32); border-radius: 6px; background: #1a1512; color: #e6ded3; cursor: pointer; font-family: inherit; font-size: 10px; font-weight: 700; text-overflow: ellipsis; white-space: nowrap; transition: background 0.18s ease, border-color 0.18s ease, box-shadow 0.18s ease; }
   .loadout-equip-button:hover:not(:disabled) { background: #2f2218; border-color: #ffd700; box-shadow: 0 0 10px rgba(241, 196, 15, 0.35); }
   .loadout-equip-button.active { background: #1b5e3a; border-color: rgba(64, 224, 150, 0.65); color: #dfffea; cursor: default; box-shadow: 0 0 10px rgba(64, 224, 150, 0.3); }
@@ -3206,6 +3419,8 @@
     .inventory-preview { position: relative; }
     .preview-stage { height: 150px; }
     .loadout-slot-grid { grid-template-columns: 1fr; }
+    .loadout-roles-container { grid-template-columns: 1fr; }
+    .loadout-mini-cards-grid { grid-template-columns: 1fr; }
     .inventory-loadout-heading { align-items: flex-start; flex-direction: column; }
     .store-grid { grid-template-columns: 1fr; }
   }
@@ -5069,7 +5284,28 @@
               </div>
             </div>
             <div id="previewSkinName" class="preview-skin-name">Standard Uniform</div>
-            <div id="previewLoadout" class="preview-loadout"></div>
+            <div id="previewLoadout" class="preview-loadout">
+              <div class="preview-slot" data-slot="skin">
+                <span class="preview-slot-label">Skin</span>
+                <span class="preview-slot-value"><img class="preview-gear-thumb" src="/images/skins/Casual_Character.png" alt="" /><span class="preview-gear-name">Standard Uniform</span></span>
+              </div>
+              <div class="preview-slot" data-slot="hunter-primary">
+                <span class="preview-slot-label">H.W: Primary</span>
+                <span class="preview-slot-value"><img class="preview-gear-thumb" src="/store/weapons/militiaCarbine.png" alt="" /><span class="preview-gear-name">Militia Carbine</span></span>
+              </div>
+              <div class="preview-slot" data-slot="hunter-secondary">
+                <span class="preview-slot-label">H.W: Secondary</span>
+                <span class="preview-slot-value"><img class="preview-gear-thumb" src="/store/weapons/watchman9mm.png" alt="" /><span class="preview-gear-name">Watchman 9mm</span></span>
+              </div>
+              <div class="preview-slot" data-slot="prop-primary">
+                <span class="preview-slot-label">P.W: Primary</span>
+                <span class="preview-slot-value"><img class="preview-gear-thumb" src="/store/weapons/fieldBlade.png" alt="" /><span class="preview-gear-name">Field Blade</span></span>
+              </div>
+              <div class="preview-slot" data-slot="prop-secondary">
+                <span class="preview-slot-label">P.W: Secondary</span>
+                <span class="preview-slot-value"><img class="preview-gear-thumb" src="/store/weapons/Arrow.png" alt="" /><span class="preview-gear-name">Throwing Knife</span></span>
+              </div>
+            </div>
           </aside>
 
           <div class="inventory-main">

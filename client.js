@@ -551,6 +551,39 @@ function cleanSkinId(rawId) {
   return s.replace(/\.glb$/i, '').trim();
 }
 
+function cleanItemId(rawId) {
+  if (!rawId) return null;
+  if (typeof rawId === 'object') {
+    rawId = rawId.itemId || rawId.id || rawId.weaponId || rawId.skinId || rawId.item || rawId.file || rawId.name || rawId.model || null;
+  }
+  if (!rawId || typeof rawId !== 'string') return null;
+  let s = rawId.trim().split('?')[0].split('#')[0];
+  const parts = s.split(/[\/\\]/);
+  s = parts[parts.length - 1];
+  return s.replace(/\.(glb|png|jpg|jpeg|webp)$/i, '').trim();
+}
+window.cleanItemId = cleanItemId;
+
+function readStoredStarter() {
+  let gender = null, skinId = null, locked = false;
+  try {
+    gender = localStorage.getItem(LS_STARTER_GENDER);
+    skinId = localStorage.getItem(LS_STARTER_SKIN);
+    locked = localStorage.getItem(LS_GENDER_LOCKED) === 'true';
+    if (!skinId) {
+      const model = localStorage.getItem(LS_STARTER_MODEL);
+      if (model === 'Casual_w.glb') skinId = FEMALE_STARTER_ID;
+      else if (model === 'Casual_Character.glb') skinId = MALE_STARTER_ID;
+    }
+  } catch (err) {}
+  if (gender !== 'male' && gender !== 'female') gender = null;
+  if (!gender && skinId) gender = skinId === FEMALE_STARTER_ID ? 'female' : 'male';
+  if (gender && !skinId) skinId = STARTER_BY_GENDER[gender] ? STARTER_BY_GENDER[gender].id : null;
+  if (skinId && !STARTER_SKIN_IDS.includes(skinId)) skinId = null;
+  if (gender || skinId) locked = true;
+  return { gender, skinId, locked };
+}
+
 function readSavedEquippedSkin() {
   if (!isRegistered && !isAuthPending) return null; // Guest MUST NOT load cached store skins from localStorage
   try {
@@ -587,14 +620,26 @@ const DEFAULT_LOADOUT = {
   primaryKnife: 'fieldBlade',
   secondaryKnife: 'throwingKnife'
 };
-const FREE_WEAPON_IDS = ['standardRifle', 'sidearmPistol', 'fieldBlade', 'throwingKnife'];
+const FREE_WEAPON_IDS = [
+  'standardRifle',
+  'militiaCarbine',
+  'sidearmPistol',
+  'watchman9mm',
+  'fieldBlade',
+  'throwingKnife',
+  'Arrow'
+];
 const DEFAULT_INVENTORY = FREE_WEAPON_IDS.slice();
 
 function guaranteedStarterSkinId() {
-  return STARTER_SKIN_IDS.includes(chosenStarterSkinId) ? chosenStarterSkinId : MALE_STARTER_ID;
+  if (starterGender === 'female' || chosenStarterSkinId === FEMALE_STARTER_ID) return FEMALE_STARTER_ID;
+  if (STARTER_SKIN_IDS.includes(chosenStarterSkinId)) return chosenStarterSkinId;
+  const stored = readStoredStarter();
+  if (stored && stored.skinId) return stored.skinId;
+  return MALE_STARTER_ID;
 }
 function defaultEquippedSkinId() {
-  if (isRegistered) {
+  if (isRegistered || isAuthPending) {
     const saved = readSavedEquippedSkin();
     if (saved && STORE_CATALOG[saved]) return saved;
   }
@@ -610,6 +655,61 @@ const STORE_CATEGORIES = [
 let STORE_ITEM_IDS = Object.keys(STORE_CATALOG);
 function getStoreItemIds() {
   return Object.keys(STORE_CATALOG);
+}
+
+const DEFAULT_EQUIPPED_LOADOUT = {
+  hunter: {
+    primary: 'standardRifle',
+    secondary: 'sidearmPistol'
+  },
+  prop: {
+    primary: 'fieldBlade',
+    secondary: 'throwingKnife'
+  }
+};
+
+function cloneEquippedLoadout(source) {
+  return {
+    hunter: {
+      primary: (source && source.hunter && source.hunter.primary) || DEFAULT_EQUIPPED_LOADOUT.hunter.primary,
+      secondary: (source && source.hunter && source.hunter.secondary) || DEFAULT_EQUIPPED_LOADOUT.hunter.secondary
+    },
+    prop: {
+      primary: (source && source.prop && source.prop.primary) || DEFAULT_EQUIPPED_LOADOUT.prop.primary,
+      secondary: (source && source.prop && source.prop.secondary) || DEFAULT_EQUIPPED_LOADOUT.prop.secondary
+    }
+  };
+}
+
+const LS_EQUIPPED_LOADOUT = 'prophunt.equippedLoadout';
+
+let myEquippedLoadout = cloneEquippedLoadout(DEFAULT_EQUIPPED_LOADOUT);
+try {
+  const savedLoadout = localStorage.getItem(LS_EQUIPPED_LOADOUT);
+  if (savedLoadout) {
+    const parsed = JSON.parse(savedLoadout);
+    if (parsed && parsed.hunter && parsed.prop) {
+      myEquippedLoadout = cloneEquippedLoadout(parsed);
+    }
+  }
+} catch (e) {}
+
+let activeTargetLoadout = { role: 'hunter', slot: 'primary' };
+
+function isEquippedInSlot(role, slot, itemId) {
+  if (!myEquippedLoadout || !myEquippedLoadout[role] || !itemId) return false;
+  const equippedId = myEquippedLoadout[role][slot];
+  if (!equippedId) return false;
+  if (equippedId === itemId) return true;
+  const cleanTarget = cleanItemId(itemId) || itemId;
+  const cleanEquipped = cleanItemId(equippedId) || equippedId;
+  if (cleanTarget === cleanEquipped) return true;
+  const itemA = STORE_CATALOG[itemId] || STORE_CATALOG[cleanTarget];
+  const itemB = STORE_CATALOG[equippedId] || STORE_CATALOG[cleanEquipped];
+  if (itemA && itemB && itemA.file && itemB.file && itemA.file.toLowerCase() === itemB.file.toLowerCase()) {
+    return true;
+  }
+  return false;
 }
 
 const LOADOUT_SLOT_UI = [
@@ -628,11 +728,11 @@ const STORE_SWATCH_CLASS = {
 };
 
 const PREVIEW_LOADOUT_SLOTS = [
-  { slot: 'equippedSkin', label: 'Skin' },
-  { slot: 'primaryGun', label: 'Key 1 · Primary' },
-  { slot: 'secondaryGun', label: 'Key 2 · Secondary' },
-  { slot: 'primaryKnife', label: 'Melee' },
-  { slot: 'secondaryKnife', label: 'Throw' }
+  { id: 'skin', label: 'Skin', role: null, subSlot: null, legacySlot: 'equippedSkin' },
+  { id: 'hunterPrimary', label: 'H.W: Primary', role: 'hunter', subSlot: 'primary', legacySlot: 'primaryGun' },
+  { id: 'hunterSecondary', label: 'H.W: Secondary', role: 'hunter', subSlot: 'secondary', legacySlot: 'secondaryGun' },
+  { id: 'propPrimary', label: 'P.W: Primary', role: 'prop', subSlot: 'primary', legacySlot: 'primaryKnife' },
+  { id: 'propSecondary', label: 'P.W: Secondary', role: 'prop', subSlot: 'secondary', legacySlot: 'secondaryKnife' }
 ];
 
 const STORE_TAB_COPY = {
@@ -662,15 +762,16 @@ function storeItemRarity(item) {
 let myCoins = 0;
 let myInventory = DEFAULT_INVENTORY.slice();
 let myLoadout = Object.assign({}, DEFAULT_LOADOUT);
-let myEquippedSkin = DEFAULT_LOADOUT.equippedSkin;
+const _initStoredStarter = (typeof readStoredStarter === 'function') ? readStoredStarter() : { gender: null, skinId: null, locked: false };
+let starterGender = _initStoredStarter.gender || null;
+let chosenStarterSkinId = _initStoredStarter.skinId || (starterGender === 'female' ? FEMALE_STARTER_ID : (starterGender === 'male' ? MALE_STARTER_ID : null));
+let hasChosenStarter = !!(_initStoredStarter.gender || _initStoredStarter.skinId);
+let isGenderLocked = !!_initStoredStarter.locked;
+
+let myEquippedSkin = chosenStarterSkinId || (starterGender === 'female' ? FEMALE_STARTER_ID : DEFAULT_LOADOUT.equippedSkin);
 let isRegistered = false;
 let myUsername = _initialSavedAuth ? _initialSavedAuth.username : null;
 let myDisplayName = _initialSavedAuth ? _initialSavedAuth.username : ('Guest_' + String(persistentPlayerId).slice(-4));
-
-let starterGender = null;
-let chosenStarterSkinId = null;
-let hasChosenStarter = false;
-let isGenderLocked = false;
 
 const mainMenu = document.getElementById('main-menu');
 const menuButtonsRoot = document.getElementById('menu-buttons-root');
@@ -1844,6 +1945,7 @@ function initThree() {
 
   audioListener = new THREE.AudioListener();
   camera.add(audioListener);
+  initFirstPersonWeapon();
 
   // The water loop is loaded ONCE — every auto-discovered fountain shares this buffer.
   const audioLoader = new THREE.AudioLoader();
@@ -2072,6 +2174,278 @@ function loadGhoulModel() {
         });
         resolve({ scene: gltf.scene, animations: gltf.animations });
       }, undefined, (error) => reject(error));
+  });
+}
+
+// ==========================================
+// In-Game 3D Weapon Sync & Viewmodel System
+// ==========================================
+const weaponModelCache = new Map();
+const weaponModelPromises = new Map();
+const weaponGLTFLoader = new GLTFLoader();
+
+function getWeaponModelUrl(weaponId) {
+  const clean = cleanItemId(weaponId) || weaponId;
+  const item = STORE_CATALOG[clean] || STORE_CATALOG[weaponId] || WEAPON_REGISTRY.find(w => w.id === weaponId || w.id === clean);
+  let file = (item && item.file) || (clean + '.glb');
+  if (!file.toLowerCase().endsWith('.glb')) file += '.glb';
+  return `/Skins/Weapons/${file}`;
+}
+
+function loadWeaponModel(weaponId) {
+  const url = getWeaponModelUrl(weaponId);
+  if (weaponModelCache.has(url)) {
+    return Promise.resolve(weaponModelCache.get(url));
+  }
+  if (weaponModelPromises.has(url)) {
+    return weaponModelPromises.get(url);
+  }
+
+  const promise = new Promise((resolve, reject) => {
+    weaponGLTFLoader.load(
+      url,
+      (gltf) => {
+        const scene = gltf.scene;
+        const badNodes = [];
+        scene.traverse((node) => {
+          if (node.isLight || node.isCamera) badNodes.push(node);
+        });
+        badNodes.forEach((node) => {
+          if (node.parent) node.parent.remove(node);
+        });
+        weaponModelCache.set(url, gltf);
+        resolve(gltf);
+      },
+      undefined,
+      (err) => {
+        console.warn('[weapon-model] Failed to load weapon model from:', url, err);
+        if (!url.includes('militiaCarbine.glb')) {
+          loadWeaponModel('standardRifle').then(resolve).catch(reject);
+        } else {
+          reject(err);
+        }
+      }
+    );
+  });
+  weaponModelPromises.set(url, promise);
+  return promise;
+}
+
+function createWeaponMeshInstance(gltf, isFirstPerson = false) {
+  let weaponRoot = null;
+  if (SkeletonUtils && typeof SkeletonUtils.clone === 'function' && gltf && gltf.scene) {
+    weaponRoot = SkeletonUtils.clone(gltf.scene);
+  } else if (gltf && gltf.scene) {
+    weaponRoot = gltf.scene.clone(true);
+  }
+  if (!weaponRoot) return null;
+
+  weaponRoot.traverse((child) => {
+    child.visible = true;
+    child.frustumCulled = false;
+    if (child.isMesh || child.isSkinnedMesh) {
+      if (!isFirstPerson) {
+        child.castShadow = true;
+        child.receiveShadow = true;
+      }
+      if (child.material) {
+        const mats = Array.isArray(child.material) ? child.material : [child.material];
+        mats.forEach((mat) => {
+          mat.depthWrite = true;
+          mat.depthTest = true;
+          mat.needsUpdate = true;
+        });
+      }
+    }
+  });
+
+  weaponRoot.updateMatrixWorld(true);
+  const box = new THREE.Box3().setFromObject(weaponRoot);
+  const size = new THREE.Vector3();
+  const center = new THREE.Vector3();
+  box.getSize(size);
+  box.getCenter(center);
+
+  const maxDim = Math.max(size.x, size.y, size.z) || 1;
+  const targetDim = isFirstPerson ? 0.38 : 0.52;
+  const scale = maxDim > 0.0001 ? targetDim / maxDim : 1;
+  weaponRoot.scale.setScalar(scale);
+
+  weaponRoot.position.set(-center.x * scale, -center.y * scale, -center.z * scale);
+  weaponRoot.updateMatrixWorld(true);
+
+  const wrapper = new THREE.Group();
+  wrapper.name = 'weaponMeshInstance';
+  wrapper.add(weaponRoot);
+  return wrapper;
+}
+
+// First-Person Viewmodel
+let fpsWeaponGroup = null;
+let currentFpsWeaponId = null;
+let fpsWeaponLoadToken = 0;
+let fpsRecoilPos = 0;
+let fpsRecoilRot = 0;
+
+function initFirstPersonWeapon() {
+  if (fpsWeaponGroup || !camera) return;
+  fpsWeaponGroup = new THREE.Group();
+  fpsWeaponGroup.name = 'fpsWeaponGroup';
+  fpsWeaponGroup.position.set(0.24, -0.22, -0.38);
+  fpsWeaponGroup.rotation.set(0.04, -0.06, 0.02);
+  fpsWeaponGroup.visible = false;
+  camera.add(fpsWeaponGroup);
+}
+
+function triggerWeaponFireFx() {
+  fpsRecoilPos = 0.045;
+  fpsRecoilRot = -0.065;
+}
+
+function updateLocalFirstPersonWeaponModel() {
+  if (!fpsWeaponGroup) {
+    initFirstPersonWeapon();
+    if (!fpsWeaponGroup) return;
+  }
+
+  const isAlive = Boolean(hasJoined && amAlive);
+  const isPlaying = matchState === 'playing';
+  const me = (players && myId && players[myId]) || null;
+  const isDisg = myRole === 'prop' && (isDisguised || Boolean(me && (me.currentDisguiseName || me.disguise || me.propId)));
+
+  if (!isAlive || !isPlaying || isDisg) {
+    fpsWeaponGroup.visible = false;
+    return;
+  }
+
+  const role = myRole === 'prop' ? 'prop' : 'hunter';
+  const roleLoadout = (myEquippedLoadout && myEquippedLoadout[role]) || DEFAULT_EQUIPPED_LOADOUT[role];
+  const activeSlot = (equippedWeapon === 'secondary') ? 'secondary' : 'primary';
+  const weaponId = roleLoadout[activeSlot] || DEFAULT_EQUIPPED_LOADOUT[role][activeSlot];
+
+  if (currentFpsWeaponId === weaponId && fpsWeaponGroup.children.length > 0) {
+    fpsWeaponGroup.visible = true;
+    return;
+  }
+
+  currentFpsWeaponId = weaponId;
+  const token = ++fpsWeaponLoadToken;
+
+  loadWeaponModel(weaponId).then((gltf) => {
+    if (fpsWeaponLoadToken !== token) return;
+    while (fpsWeaponGroup.children.length > 0) {
+      const child = fpsWeaponGroup.children[0];
+      fpsWeaponGroup.remove(child);
+      disposeMeshHierarchy(child);
+    }
+    const instance = createWeaponMeshInstance(gltf, true);
+    if (instance) {
+      fpsWeaponGroup.add(instance);
+    }
+    const stillDisg = myRole === 'prop' && (isDisguised || Boolean(players[myId]?.currentDisguiseName) || Boolean(players[myId]?.disguise));
+    fpsWeaponGroup.visible = Boolean(hasJoined && amAlive && matchState === 'playing' && !stillDisg);
+  }).catch((err) => {
+    console.warn('[fps-weapon] Failed to load model for:', weaponId, err);
+  });
+}
+
+function updateFirstPersonWeapon(dt) {
+  if (!fpsWeaponGroup || !fpsWeaponGroup.visible) return;
+  if (fpsRecoilPos > 0.0005) {
+    fpsRecoilPos = THREE.MathUtils.lerp(fpsRecoilPos, 0, 1 - Math.exp(-15 * dt));
+  } else {
+    fpsRecoilPos = 0;
+  }
+  if (Math.abs(fpsRecoilRot) > 0.0005) {
+    fpsRecoilRot = THREE.MathUtils.lerp(fpsRecoilRot, 0, 1 - Math.exp(-15 * dt));
+  } else {
+    fpsRecoilRot = 0;
+  }
+
+  const isMoving = hasJoined && amAlive && (keys.w || keys.a || keys.s || keys.d);
+  const time = performance.now() * 0.006;
+  const bobX = isMoving ? Math.sin(time) * 0.006 : Math.sin(time * 0.3) * 0.0015;
+  const bobY = isMoving ? Math.cos(time * 2) * 0.005 : Math.cos(time * 0.6) * 0.001;
+
+  const targetX = (isAiming && myRole === 'hunter') ? 0 : (0.24 + bobX);
+  const targetY = (isAiming && myRole === 'hunter') ? -0.16 : (-0.22 + bobY);
+  const targetZ = (isAiming && myRole === 'hunter') ? (-0.32 + fpsRecoilPos) : (-0.38 + fpsRecoilPos);
+
+  fpsWeaponGroup.position.x = THREE.MathUtils.lerp(fpsWeaponGroup.position.x, targetX, 1 - Math.exp(-12 * dt));
+  fpsWeaponGroup.position.y = THREE.MathUtils.lerp(fpsWeaponGroup.position.y, targetY, 1 - Math.exp(-12 * dt));
+  fpsWeaponGroup.position.z = THREE.MathUtils.lerp(fpsWeaponGroup.position.z, targetZ, 1 - Math.exp(-12 * dt));
+
+  fpsWeaponGroup.rotation.x = THREE.MathUtils.lerp(fpsWeaponGroup.rotation.x, 0.04 + fpsRecoilRot, 1 - Math.exp(-12 * dt));
+}
+
+// Remote Third-Person Weapon Model
+function findRightHandBone(model) {
+  if (!model) return null;
+  let handBone = null;
+  model.traverse((node) => {
+    if (handBone) return;
+    if (node.isBone) {
+      const name = (node.name || '').toLowerCase().replace(/[\s\-_:]/g, '');
+      if (name.includes('righthand') || name.includes('handr') || name.includes('rhand') || (name.includes('hand') && name.endsWith('r'))) {
+        handBone = node;
+      }
+    }
+  });
+  return handBone;
+}
+
+function updateRemotePlayerWeaponModel(id) {
+  const player = players[id];
+  const playerRoot = playerMeshes[id];
+  if (!playerRoot || !playerRoot.userData) return;
+  const ud = playerRoot.userData;
+  const weaponHolder = ud.weaponHolder;
+  if (!weaponHolder) return;
+
+  const isMe = id === myId;
+  if (isMe) {
+    weaponHolder.visible = false;
+    return;
+  }
+
+  const isAlive = Boolean(player && player.alive);
+  const isDisg = Boolean(player && (player.disguise || (player.isProp && player.propId) || ud.isDisguised));
+
+  if (!isAlive || isDisg || matchState !== 'playing') {
+    weaponHolder.visible = false;
+    return;
+  }
+
+  weaponHolder.visible = true;
+
+  const role = player.role === 'prop' ? 'prop' : 'hunter';
+  const roleLoadout = (player.equippedLoadout && player.equippedLoadout[role]) || DEFAULT_EQUIPPED_LOADOUT[role];
+  const activeSlot = (player.activeWeaponSlot === 'secondary') ? 'secondary' : 'primary';
+  const weaponId = player.activeWeaponId || roleLoadout[activeSlot] || DEFAULT_EQUIPPED_LOADOUT[role][activeSlot];
+
+  if (ud.currentHeldWeaponId === weaponId && weaponHolder.children.length > 0) {
+    return;
+  }
+
+  ud.currentHeldWeaponId = weaponId;
+  ud.weaponLoadToken = (ud.weaponLoadToken || 0) + 1;
+  const token = ud.weaponLoadToken;
+
+  loadWeaponModel(weaponId).then((gltf) => {
+    if (ud.weaponLoadToken !== token) return;
+    while (weaponHolder.children.length > 0) {
+      const child = weaponHolder.children[0];
+      weaponHolder.remove(child);
+      disposeMeshHierarchy(child);
+    }
+    const instance = createWeaponMeshInstance(gltf, false);
+    if (instance) {
+      weaponHolder.add(instance);
+    }
+    const stillDisg = Boolean(player && (player.disguise || (player.isProp && player.propId) || ud.isDisguised));
+    weaponHolder.visible = Boolean(player && player.alive && !stillDisg && matchState === 'playing');
+  }).catch((err) => {
+    console.warn('[remote-weapon] Failed to load model for:', weaponId, err);
   });
 }
 
@@ -3023,6 +3397,18 @@ function attachSkinToPlayer(id, playerRoot, skinId) {
         }
 
         setupCharacterAnimations(id, model, instantiated.animations);
+        const handBone = findRightHandBone(model);
+        if (handBone && ud.weaponHolder) {
+          if (ud.weaponHolder.parent) ud.weaponHolder.parent.remove(ud.weaponHolder);
+          handBone.add(ud.weaponHolder);
+          ud.weaponHolder.position.set(0.04, 0.02, 0);
+          ud.weaponHolder.rotation.set(0, 0, 0);
+        }
+        if (id === myId) {
+          updateLocalFirstPersonWeaponModel();
+        } else {
+          updateRemotePlayerWeaponModel(id);
+        }
       });
     })
     .catch((err) => {
@@ -3231,6 +3617,7 @@ function rebuildPropMeshes() {
 }
 
 function resolvePlayerSkinId(player) {
+  const fallbackStarter = (starterGender === 'female' || (player && player.gender === 'female')) ? FEMALE_STARTER_ID : MALE_STARTER_ID;
   if (!player) return (myEquippedSkin || defaultEquippedSkinId());
   if (player.id === myId && myEquippedSkin && STORE_CATALOG[myEquippedSkin]) {
     return myEquippedSkin;
@@ -3238,16 +3625,16 @@ function resolvePlayerSkinId(player) {
   let raw = (player.loadout && player.loadout.equippedSkin) || player.equippedSkin || player.skinId;
   const id = cleanSkinId(raw);
   if (!id) {
-    return player.id === myId ? (myEquippedSkin || defaultEquippedSkinId()) : MALE_STARTER_ID;
+    return player.id === myId ? (myEquippedSkin || defaultEquippedSkinId()) : fallbackStarter;
   }
-  if (id === 'default') return MALE_STARTER_ID;
+  if (id === 'default') return player.id === myId ? (myEquippedSkin || defaultEquippedSkinId()) : fallbackStarter;
   if (STORE_CATALOG[id]) return id;
   const simplified = id.toLowerCase().replace(/[\s\-_]/g, '');
   for (const [key, item] of Object.entries(STORE_CATALOG)) {
     if (key.toLowerCase().replace(/[\s\-_]/g, '') === simplified) return key;
     if (item.file && cleanSkinId(item.file).toLowerCase().replace(/[\s\-_]/g, '') === simplified) return key;
   }
-  return player.id === myId ? (myEquippedSkin || defaultEquippedSkinId()) : MALE_STARTER_ID;
+  return player.id === myId ? (myEquippedSkin || defaultEquippedSkinId()) : fallbackStarter;
 }
 
 function resolveMeshColor(player) {
@@ -3719,9 +4106,14 @@ export function applyPlayerDisguise(playerObj, disguise, options = {}) {
       }
       if (isMe) {
         playerRoot.visible = false;
+        updateLocalFirstPersonWeaponModel();
       } else {
         playerRoot.visible = Boolean(!player || player.alive !== false);
         playerRoot.frustumCulled = false;
+        if (playerRoot.userData && playerRoot.userData.weaponHolder) {
+          playerRoot.userData.weaponHolder.visible = true;
+          updateRemotePlayerWeaponModel(id);
+        }
       }
     }
     return;
@@ -3777,6 +4169,9 @@ export function applyPlayerDisguise(playerObj, disguise, options = {}) {
     const bodyContainer = playerRoot.userData.bodyContainer;
     if (bodyContainer) {
       bodyContainer.visible = false;
+    }
+    if (playerRoot.userData.weaponHolder) {
+      playerRoot.userData.weaponHolder.visible = false;
     }
     if (playerRoot.userData.model) {
       playerRoot.userData.model.visible = false;
@@ -3882,6 +4277,7 @@ export function applyPlayerDisguise(playerObj, disguise, options = {}) {
 
     if (isMe) {
       isDisguised = true;
+      if (fpsWeaponGroup) fpsWeaponGroup.visible = false;
       playerRoot.visible = true;
 
       // Bug 3: Set camera eye height to roughly 85% of object height, min 2.0, max STANDING_EYE_HEIGHT
@@ -3994,6 +4390,13 @@ function getOrCreatePlayerMesh(id, player) {
     bodyContainer.frustumCulled = false;
     playerRoot.add(bodyContainer);
     playerRoot.userData.bodyContainer = bodyContainer;
+
+    const weaponHolder = new THREE.Group();
+    weaponHolder.name = `weaponHolder_${id}`;
+    weaponHolder.position.set(0.28, 0.95, 0.15);
+    weaponHolder.visible = !disguised && !isMe;
+    bodyContainer.add(weaponHolder);
+    playerRoot.userData.weaponHolder = weaponHolder;
 
     // Overhead name badge for remote players (child Sprite of playerRoot)
     if (!isMe) {
@@ -4185,11 +4588,13 @@ function updatePlayerMeshes() {
       camera.getWorldDirection(tmpDir);
       playerRoot.rotation.y = Math.atan2(tmpDir.x, tmpDir.z);
       playerRoot.visible = Boolean(playerRoot.userData.isDisguised);
+      updateLocalFirstPersonWeaponModel();
       continue;
     }
 
     playerRoot.visible = true;
     playerRoot.frustumCulled = false;
+    updateRemotePlayerWeaponModel(id);
 
     // Ground height: match prop disguise eye height if disguised, else standing eye height
     const eyeH = player.disguise ? Math.max(2.0, Math.min(PLAYER_EYE_HEIGHT, (player.disguise.hitbox?.height || 5.0) * 0.85)) : PLAYER_EYE_HEIGHT;
@@ -5259,8 +5664,12 @@ function normalizeMyLoadout(loadout, inventory) {
   const normalized = {};
   for (const slot of LOADOUT_SLOTS) {
     let wanted = typeof source[slot] === 'string' ? source[slot] : DEFAULT_LOADOUT[slot];
-    if (slot === 'equippedSkin' && wanted === 'default') wanted = MALE_STARTER_ID;
     if (slot === 'equippedSkin') {
+      if (wanted === 'default' || !wanted) {
+        wanted = defaultEquippedSkinId();
+      } else if (wanted === MALE_STARTER_ID && (starterGender === 'female' || chosenStarterSkinId === FEMALE_STARTER_ID)) {
+        wanted = FEMALE_STARTER_ID;
+      }
       if (STORE_CATALOG[wanted] && (owned.has(wanted) || !STARTER_SKIN_IDS.includes(wanted))) {
         normalized[slot] = wanted;
       } else {
@@ -5281,6 +5690,9 @@ function normalizeMyLoadout(loadout, inventory) {
 function ensureExclusiveStarterInventory() {
   const keep = guaranteedStarterSkinId();
   myInventory = myInventory.filter((id) => !STARTER_SKIN_IDS.includes(id) || id === keep);
+  if (!myInventory.includes(keep)) {
+    myInventory.push(keep);
+  }
 }
 
 function applyLoadoutState(inventory, loadout) {
@@ -5315,9 +5727,7 @@ function applyLoadoutState(inventory, loadout) {
 
   if (savedSkin && STORE_CATALOG[savedSkin]) {
     if (!myLoadout.equippedSkin || STARTER_SKIN_IDS.includes(myLoadout.equippedSkin) || !STORE_CATALOG[myLoadout.equippedSkin]) {
-      if (!STARTER_SKIN_IDS.includes(savedSkin)) {
-        myLoadout.equippedSkin = savedSkin;
-      }
+      myLoadout.equippedSkin = savedSkin;
     }
   }
   myEquippedSkin = myLoadout.equippedSkin;
@@ -5380,18 +5790,53 @@ function applyWalletPayload(data) {
   if (data.gender === 'male' || data.gender === 'female') {
     starterGender = data.gender;
     hasChosenStarter = true;
+    chosenStarterSkinId = data.gender === 'female' ? FEMALE_STARTER_ID : MALE_STARTER_ID;
     try {
       localStorage.setItem(LS_STARTER_GENDER, data.gender);
       const starterObj = STARTER_BY_GENDER[data.gender];
       if (starterObj) {
         localStorage.setItem(LS_STARTER_MODEL, starterObj.file);
         localStorage.setItem(LS_STARTER_SKIN, starterObj.id);
+        if (data.gender === 'female' && (!myEquippedSkin || myEquippedSkin === MALE_STARTER_ID)) {
+          localStorage.setItem(LS_EQUIPPED_SKIN, starterObj.id);
+        }
       }
     } catch (e) {}
     ensureExclusiveStarterInventory();
   }
+  if (data.equippedSkin) {
+    const cleanSkin = cleanSkinId(data.equippedSkin) || data.equippedSkin;
+    myEquippedSkin = cleanSkin;
+    myLoadout.equippedSkin = cleanSkin;
+    persistEquippedSkin(cleanSkin);
+    if (cleanSkin === FEMALE_STARTER_ID) {
+      starterGender = 'female';
+      chosenStarterSkinId = FEMALE_STARTER_ID;
+      hasChosenStarter = true;
+    }
+  }
+  if (data.equippedLoadout) {
+    myEquippedLoadout = cloneEquippedLoadout(data.equippedLoadout);
+    try { localStorage.setItem(LS_EQUIPPED_LOADOUT, JSON.stringify(myEquippedLoadout)); } catch (e) {}
+  } else if (data.loadout) {
+    if (data.loadout.primaryGun) myEquippedLoadout.hunter.primary = data.loadout.primaryGun;
+    if (data.loadout.secondaryGun) myEquippedLoadout.hunter.secondary = data.loadout.secondaryGun;
+    if (data.loadout.primaryKnife) myEquippedLoadout.prop.primary = data.loadout.primaryKnife;
+    if (data.loadout.secondaryKnife) myEquippedLoadout.prop.secondary = data.loadout.secondaryKnife;
+  }
+  myLoadout.primaryGun = myEquippedLoadout.hunter.primary;
+  myLoadout.secondaryGun = myEquippedLoadout.hunter.secondary;
+  myLoadout.primaryKnife = myEquippedLoadout.prop.primary;
+  myLoadout.secondaryKnife = myEquippedLoadout.prop.secondary;
+
   if (data.loadout || data.inventory !== undefined || typeof data.equippedSkin === 'string') {
-    applyLoadoutState(data.inventory, data.loadout || { equippedSkin: data.equippedSkin });
+    applyLoadoutState(data.inventory, data.loadout || { equippedSkin: data.equippedSkin || myEquippedSkin });
+  }
+  if (Array.isArray(data.ownedSkins) && isRegistered) {
+    for (const sId of data.ownedSkins) {
+      const clean = cleanSkinId(sId) || sId;
+      if (!myInventory.includes(clean)) myInventory.push(clean);
+    }
   }
   if (Array.isArray(data.ownedWeapons) && isRegistered) {
     for (const wId of data.ownedWeapons) {
@@ -5471,6 +5916,12 @@ function isOwnedItem(itemId) {
     const clean = cleanSkinId(itemId);
     return myInventory.some((invId) => cleanSkinId(invId) === clean);
   }
+  // Free weapons are always owned
+  const cleanId = cleanItemId(itemId) || itemId;
+  if (FREE_WEAPON_IDS.includes(itemId) || FREE_WEAPON_IDS.includes(cleanId) ||
+      cleanId === 'militiaCarbine' || cleanId === 'watchman9mm' || cleanId === 'fieldBlade' || cleanId === 'throwingKnife' || cleanId === 'Arrow') {
+    return true;
+  }
   // Weapons and store equipment
   const clean = (item && item.file ? item.file.replace(/\.glb$/i, '') : String(itemId).replace(/\.glb$/i, ''));
   if (myInventory.includes(clean)) return true;
@@ -5480,21 +5931,30 @@ function isOwnedItem(itemId) {
   const normTarget = clean.toLowerCase().replace(/^l\./, '').replace(/[\s\-_.]/g, '');
   return myInventory.some((invId) => {
     if (!invId) return false;
-    if (invId === itemId || invId === clean) return true;
+    if (invId === itemId || invId === clean || invId === cleanId) return true;
+    const invItem = STORE_CATALOG[invId];
+    if (invItem && item && invItem.file && item.file && invItem.file.toLowerCase() === item.file.toLowerCase()) {
+      return true;
+    }
     const normInv = String(invId).toLowerCase().replace(/\.(glb|png)$/i, '').replace(/^l\./, '').replace(/[\s\-_.]/g, '');
     return normInv === normTarget;
   });
 }
 
 function isEquippedItem(itemId) {
-  const item = STORE_CATALOG[itemId];
+  const clean = cleanItemId(itemId) || itemId;
+  const item = STORE_CATALOG[clean] || STORE_CATALOG[itemId];
   if (!item) return false;
   if (item.type === 'skin') {
-    const equipped = cleanSkinId(myLoadout.equippedSkin);
+    const equipped = cleanSkinId(myLoadout.equippedSkin || myEquippedSkin);
     const target = cleanSkinId(itemId);
     return !!(equipped && target && equipped === target);
   }
-  return !!(myLoadout[item.slot] === itemId);
+  if (myEquippedLoadout) {
+    if (isEquippedInSlot('hunter', 'primary', item.id) || isEquippedInSlot('hunter', 'secondary', item.id)) return true;
+    if (isEquippedInSlot('prop', 'primary', item.id) || isEquippedInSlot('prop', 'secondary', item.id)) return true;
+  }
+  return !!(myLoadout[item.slot] === item.id);
 }
 
 function switchStoreTab(tab) {
@@ -5512,7 +5972,7 @@ function switchStoreTab(tab) {
 }
 
 function refreshCharacterPreview() {
-  const skinId = equippedItemId('equippedSkin');
+  const skinId = equippedItemId('equippedSkin') || myEquippedSkin || defaultEquippedSkinId();
   const skin = STORE_CATALOG[skinId];
   if (previewFigure) {
     previewFigure.classList.remove('skin-default', 'skin-shadow', 'skin-steel');
@@ -5533,24 +5993,53 @@ function refreshCharacterPreview() {
     previewFigure.dataset.model = skinFileForId(skinId);
   }
   if (previewSkinName) {
-    previewSkinName.textContent = skin ? skin.name : 'Standard Uniform';
+    let name = skin ? skin.name : 'Standard Uniform';
+    if (!skin && skinId === FEMALE_STARTER_ID) name = 'Casual Female';
+    else if (!skin && skinId === MALE_STARTER_ID) name = 'Standard Uniform';
+    previewSkinName.textContent = name;
   }
   if (previewLoadout) {
-    previewLoadout.innerHTML = PREVIEW_LOADOUT_SLOTS.map(({ label }) => {
-      return `<div class="preview-slot"><span class="preview-slot-label">${label}</span><span class="preview-slot-value"><img class="preview-gear-thumb" alt="" /><span class="preview-gear-name"></span></span></div>`;
+    previewLoadout.innerHTML = PREVIEW_LOADOUT_SLOTS.map(({ label, id }) => {
+      return `<div class="preview-slot" data-slot="${id}"><span class="preview-slot-label">${label}</span><span class="preview-slot-value"><img class="preview-gear-thumb" alt="" /><span class="preview-gear-name"></span></span></div>`;
     }).join('');
     const values = previewLoadout.querySelectorAll('.preview-slot-value');
-    PREVIEW_LOADOUT_SLOTS.forEach(({ slot }, index) => {
-      const item = STORE_CATALOG[equippedItemId(slot)];
+    PREVIEW_LOADOUT_SLOTS.forEach(({ id, role, subSlot, legacySlot }, index) => {
+      let resolvedId = null;
+      if (role && subSlot) {
+        resolvedId = (myEquippedLoadout && myEquippedLoadout[role] && myEquippedLoadout[role][subSlot]) ||
+          (myLoadout && myLoadout[legacySlot]) ||
+          DEFAULT_EQUIPPED_LOADOUT[role][subSlot];
+      } else {
+        resolvedId = equippedItemId('equippedSkin') || myEquippedSkin || (myLoadout && myLoadout.equippedSkin) || defaultEquippedSkinId();
+      }
+      const item = STORE_CATALOG[resolvedId] || WEAPON_REGISTRY.find(w => w.id === resolvedId);
       const container = values[index];
       if (!container) return;
       const nameEl = container.querySelector('.preview-gear-name');
       const thumbEl = container.querySelector('.preview-gear-thumb');
-      if (nameEl) nameEl.textContent = item ? getItemDisplayName(item) : '—';
+      if (nameEl) {
+        let displayName = item ? getItemDisplayName(item) : (resolvedId || '—');
+        if (id === 'skin') {
+          if (!item && resolvedId === FEMALE_STARTER_ID) displayName = 'Casual Female';
+          else if (!item && resolvedId === MALE_STARTER_ID) displayName = 'Standard Uniform';
+        }
+        nameEl.textContent = displayName;
+        nameEl.title = displayName;
+      }
       if (thumbEl) {
-        const src = item ? itemPreviewSrc(item.id) : '';
-        if (src) { thumbEl.src = src; thumbEl.classList.remove('hidden'); }
-        else { thumbEl.classList.add('hidden'); }
+        const src = item ? itemPreviewSrc(item) : (resolvedId ? itemPreviewSrc(resolvedId) : '');
+        if (src) {
+          thumbEl.src = src;
+          thumbEl.alt = nameEl ? nameEl.textContent : '';
+          thumbEl.classList.remove('hidden');
+          thumbEl.onerror = () => {
+            if (id === 'skin') thumbEl.src = '/images/skins/Casual_Character.png';
+            else if (role === 'hunter') thumbEl.src = '/store/weapons/militiaCarbine.png';
+            else thumbEl.src = '/store/weapons/fieldBlade.png';
+          };
+        } else {
+          thumbEl.classList.add('hidden');
+        }
       }
     });
   }
@@ -5561,6 +6050,88 @@ function setStoreStatus(message, color = '#8ee8ff') {
   storeStatus.textContent = message || '';
   storeStatus.style.color = color;
 }
+
+function equipLoadoutWeapon(role, slot, weaponId) {
+  if (!role || !slot || !weaponId) return;
+  const cleanRole = String(role).toLowerCase().trim();
+  const cleanSlot = String(slot).toLowerCase().trim();
+  if (cleanRole !== 'hunter' && cleanRole !== 'prop') return;
+  if (cleanSlot !== 'primary' && cleanSlot !== 'secondary') return;
+
+  const clean = cleanItemId(weaponId) || weaponId;
+  const item = STORE_CATALOG[clean] || STORE_CATALOG[weaponId] || WEAPON_REGISTRY.find(w => w.id === weaponId || w.id === clean);
+  const targetWeaponId = (item && item.id) || clean;
+  const itemName = item ? getItemDisplayName(item) : targetWeaponId;
+
+  // Strict ownership check
+  const isFree = (item && ((item.cost !== undefined ? item.cost : item.price) <= 0)) ||
+    FREE_WEAPON_IDS.includes(targetWeaponId) ||
+    FREE_WEAPON_IDS.includes(clean) ||
+    targetWeaponId === 'standardRifle' || targetWeaponId === 'militiaCarbine' ||
+    targetWeaponId === 'sidearmPistol' || targetWeaponId === 'watchman9mm' ||
+    targetWeaponId === 'fieldBlade' || targetWeaponId === 'throwingKnife' ||
+    targetWeaponId === 'Arrow';
+  const owned = isOwnedItem(targetWeaponId) || isFree;
+  if (!owned) {
+    if (storeStatus) {
+      storeStatus.textContent = 'You do not own this weapon.';
+      storeStatus.style.color = '#ff8a7a';
+    }
+    return;
+  }
+
+  // Update local equipped loadout immediately
+  if (!myEquippedLoadout) myEquippedLoadout = cloneEquippedLoadout(DEFAULT_EQUIPPED_LOADOUT);
+  myEquippedLoadout[cleanRole][cleanSlot] = targetWeaponId;
+
+  const legacySlot = cleanRole === 'hunter'
+    ? (cleanSlot === 'secondary' ? 'secondaryGun' : 'primaryGun')
+    : (cleanSlot === 'secondary' ? 'secondaryKnife' : 'primaryKnife');
+  if (myLoadout) myLoadout[legacySlot] = targetWeaponId;
+
+  try {
+    localStorage.setItem(LS_EQUIPPED_LOADOUT, JSON.stringify(myEquippedLoadout));
+  } catch (e) {}
+
+  if (socket) {
+    socket.emit('equipLoadoutWeapon', {
+      role: cleanRole,
+      slot: cleanSlot,
+      weaponId: targetWeaponId,
+      playerId: persistentPlayerId
+    });
+  }
+
+  if (players && players[myId]) {
+    if (!players[myId].equippedLoadout) players[myId].equippedLoadout = cloneEquippedLoadout(DEFAULT_EQUIPPED_LOADOUT);
+    players[myId].equippedLoadout[cleanRole][cleanSlot] = targetWeaponId;
+    if (players[myId].role === cleanRole) {
+      if (!players[myId].roleWeapons) players[myId].roleWeapons = {};
+      players[myId].roleWeapons[cleanSlot] = targetWeaponId;
+      if (equippedWeapon === cleanSlot) {
+        players[myId].activeWeaponId = targetWeaponId;
+      }
+    }
+  }
+
+  renderDedicatedLoadoutSlots();
+  refreshInventoryUi();
+  refreshCharacterPreview();
+  updateWeaponHud();
+
+  if (storeStatus) {
+    const roleTitle = cleanRole === 'hunter' ? 'Hunter' : 'Prop';
+    const slotTitle = cleanSlot === 'primary' ? 'Primary' : 'Secondary';
+    storeStatus.textContent = `Equipped ${itemName} into ${roleTitle} — ${slotTitle}!`;
+    storeStatus.style.color = '#8ee8ff';
+  }
+
+  if (hasJoined && amAlive && matchState === 'playing') {
+    updateLocalFirstPersonWeaponModel();
+    updateRemotePlayerWeaponModel(myId);
+  }
+}
+window.equipLoadoutWeapon = equipLoadoutWeapon;
 
 function requestEquipItem(itemId) {
   if (!socket) return;
@@ -5600,7 +6171,16 @@ function requestEquipItem(itemId) {
     refreshStoreUi();
     refreshCharacterPreview();
   } else {
-    socket.emit('equipItem', { itemId: item.id, playerId: persistentPlayerId });
+    let targetRole = activeTargetLoadout.role;
+    let targetSlot = activeTargetLoadout.slot;
+    if (isPropWeapon(item) && targetRole !== 'prop') {
+      targetRole = 'prop';
+      activeTargetLoadout.role = 'prop';
+    } else if (isHunterWeapon(item) && targetRole !== 'hunter') {
+      targetRole = 'hunter';
+      activeTargetLoadout.role = 'hunter';
+    }
+    equipLoadoutWeapon(targetRole, targetSlot, item.id);
   }
 }
 
@@ -5693,20 +6273,61 @@ function createStoreCard(item, mode = 'shop') {
   const equipped = isEquippedItem(item.id);
 
   if (mode === 'inventory') {
+    const isSkin = item.type === 'skin';
+    let isCurrentEquipped = false;
+    if (isSkin) {
+      isCurrentEquipped = isEquippedItem(item.id);
+    } else {
+      isCurrentEquipped = isEquippedInSlot(activeTargetLoadout.role, activeTargetLoadout.slot, item.id);
+    }
+
     const badge = document.createElement('span');
-    badge.className = 'equipped-badge' + (equipped ? ' visible' : ' hidden');
+    badge.className = 'equipped-badge' + (isCurrentEquipped ? ' visible' : ' hidden');
     badge.textContent = 'Equipped';
     card.appendChild(badge);
-    button.className = 'store-action ' + (equipped ? 'equipped' : 'owned');
+    button.className = 'store-action ' + (isCurrentEquipped ? 'equipped' : 'owned');
     button.disabled = false;
-    button.textContent = equipped ? 'Equipped' : 'Equip';
-    button.addEventListener('click', (e) => {
-      e.stopPropagation();
-      if (!equipped && (owned || item.cost <= 0)) {
-        requestEquipItem(item.id);
-      } else {
-        open3dPreviewModal(item);
+    button.textContent = isCurrentEquipped ? 'Equipped' : 'Equip';
+
+    function handleInventoryCardEquip(e) {
+      if (e) e.stopPropagation();
+      if (isSkin) {
+        if (!isCurrentEquipped && (owned || item.cost <= 0)) {
+          requestEquipItem(item.id);
+        } else {
+          open3dPreviewModal(item);
+        }
+        return;
       }
+
+      // Non-skin weapon: equip into active target slot via equipLoadoutWeapon!
+      let targetRole = activeTargetLoadout.role;
+      let targetSlot = activeTargetLoadout.slot;
+      if (isPropWeapon(item) && targetRole !== 'prop') {
+        targetRole = 'prop';
+        activeTargetLoadout.role = 'prop';
+      } else if (isHunterWeapon(item) && targetRole !== 'hunter') {
+        targetRole = 'hunter';
+        activeTargetLoadout.role = 'hunter';
+      }
+      equipLoadoutWeapon(targetRole, targetSlot, item.id);
+    }
+
+    const swatchEl = card.querySelector('.store-swatch');
+    if (swatchEl) {
+      swatchEl.style.cursor = 'pointer';
+      swatchEl.title = 'Click to inspect in 360° 3D Preview';
+      swatchEl.addEventListener('click', (ev) => {
+        ev.stopPropagation();
+        hideCharacterHoverPreview();
+        open3dPreviewModal(item);
+      });
+    }
+
+    button.addEventListener('click', handleInventoryCardEquip);
+    card.addEventListener('click', (e) => {
+      hideCharacterHoverPreview();
+      handleInventoryCardEquip(e);
     });
   } else {
     // mode === 'shop'
@@ -5755,11 +6376,13 @@ function createStoreCard(item, mode = 'shop') {
     card.appendChild(ownedNote);
   }
 
-  // Clicking anywhere on the card opens 360-degree interactive 3D preview
-  card.addEventListener('click', () => {
-    hideCharacterHoverPreview();
-    open3dPreviewModal(item);
-  });
+  if (mode !== 'inventory') {
+    // Clicking anywhere on the card opens 360-degree interactive 3D preview
+    card.addEventListener('click', () => {
+      hideCharacterHoverPreview();
+      open3dPreviewModal(item);
+    });
+  }
 
   return card;
 }
@@ -5868,58 +6491,111 @@ function renderShopCatalog() {
 function renderDedicatedLoadoutSlots() {
   if (!inventoryLoadoutSlotsEl) return;
   inventoryLoadoutSlotsEl.innerHTML = '';
+
+  const header = document.createElement('div');
+  header.className = 'inventory-loadout-header';
+
   const heading = document.createElement('div');
   heading.className = 'inventory-loadout-heading';
-  heading.innerHTML = '<span>Equipped Loadout</span><small>Choose exactly what Key 1 and Key 2 use</small>';
-  inventoryLoadoutSlotsEl.appendChild(heading);
+  heading.innerHTML = '<span>Equipped Loadout</span><small>Select a slot card below, then click an owned weapon to equip</small>';
+  header.appendChild(heading);
 
-  const grid = document.createElement('div');
-  grid.className = 'loadout-slot-grid';
+  const activeRoleLabel = activeTargetLoadout.role === 'hunter' ? 'Hunter' : 'Prop';
+  const activeSlotLabel = activeTargetLoadout.slot === 'primary' ? 'Primary' : 'Secondary';
 
-  for (const slotInfo of LOADOUT_SLOT_UI) {
-    const card = document.createElement('section');
-    card.className = 'loadout-slot-card';
-    card.dataset.slot = slotInfo.slot;
+  const targetBanner = document.createElement('div');
+  targetBanner.id = 'loadoutTargetBanner';
+  targetBanner.className = 'loadout-target-banner';
+  targetBanner.innerHTML = `
+    <span class="target-pulse-dot"></span>
+    <span class="target-banner-text">Target Slot: <strong id="loadoutTargetSlotLabel">${activeRoleLabel} — ${activeSlotLabel} Weapon</strong></span>
+    <span class="target-banner-hint">(Select a weapon below to equip into ${activeRoleLabel} - ${activeSlotLabel})</span>
+  `;
+  header.appendChild(targetBanner);
+  inventoryLoadoutSlotsEl.appendChild(header);
 
-    const header = document.createElement('div');
-    header.className = 'loadout-slot-header';
-    header.innerHTML = `<span class="loadout-slot-key">${slotInfo.keyLabel}</span><h3>${slotInfo.label}</h3>`;
-    card.appendChild(header);
+  const rolesContainer = document.createElement('div');
+  rolesContainer.className = 'loadout-roles-container';
 
-    const current = document.createElement('div');
-    current.className = 'loadout-slot-current';
-    const currentItem = STORE_CATALOG[equippedItemId(slotInfo.slot)];
-    current.textContent = `Equipped: ${currentItem ? getItemDisplayName(currentItem) : '—'}`;
-    card.appendChild(current);
-
-    const options = document.createElement('div');
-    options.className = 'loadout-options';
-    const ownedItems = STORE_ITEM_IDS.map((id) => STORE_CATALOG[id])
-      .filter((item) => item && item.slot === slotInfo.slot && isOwnedItem(item.id));
-
-    for (const item of ownedItems) {
-      const equipped = isEquippedItem(item.id);
-      const option = document.createElement('button');
-      option.type = 'button';
-      option.className = 'loadout-equip-button' + (equipped ? ' active' : '') + (item.isLegendary ? ' loadout-legendary' : '');
-      option.dataset.item = item.id;
-      option.disabled = equipped;
-      const itemName = getItemDisplayName(item);
-      option.textContent = equipped ? `✓ ${itemName}` : (item.isLegendary ? `★ ${itemName}` : itemName);
-      option.title = equipped ? `${itemName} is equipped` : `Equip ${itemName} in ${slotInfo.label}`;
-      option.addEventListener('click', () => { if (!equipped) requestEquipItem(item.id); });
-      options.appendChild(option);
+  const sectionsConfig = [
+    {
+      role: 'hunter',
+      title: 'Hunter Weapons',
+      slots: [
+        { slot: 'primary', keyLabel: 'KEY 1', label: 'Primary Weapon' },
+        { slot: 'secondary', keyLabel: 'KEY 2', label: 'Secondary Weapon' }
+      ]
+    },
+    {
+      role: 'prop',
+      title: 'Prop Weapons',
+      slots: [
+        { slot: 'primary', keyLabel: 'KEY 1', label: 'Primary Weapon' },
+        { slot: 'secondary', keyLabel: 'KEY 2', label: 'Secondary Weapon' }
+      ]
     }
-    if (ownedItems.length === 0) {
-      const empty = document.createElement('span');
-      empty.className = 'loadout-empty';
-      empty.textContent = 'No owned items in this slot.';
-      options.appendChild(empty);
+  ];
+
+  for (const sec of sectionsConfig) {
+    const roleSection = document.createElement('div');
+    roleSection.className = `loadout-role-section loadout-role-${sec.role}`;
+
+    const titleEl = document.createElement('div');
+    titleEl.className = 'loadout-role-title';
+    titleEl.innerHTML = `<span class="role-name">${sec.title}</span>`;
+    roleSection.appendChild(titleEl);
+
+    const cardsGrid = document.createElement('div');
+    cardsGrid.className = 'loadout-mini-cards-grid';
+
+    for (const slotInfo of sec.slots) {
+      const isTarget = activeTargetLoadout.role === sec.role && activeTargetLoadout.slot === slotInfo.slot;
+      const equippedWeaponId = (myEquippedLoadout && myEquippedLoadout[sec.role] && myEquippedLoadout[sec.role][slotInfo.slot]) || DEFAULT_EQUIPPED_LOADOUT[sec.role][slotInfo.slot];
+      const item = STORE_CATALOG[equippedWeaponId] || WEAPON_REGISTRY.find(w => w.id === equippedWeaponId);
+      const weaponName = item ? getItemDisplayName(item) : (equippedWeaponId || '—');
+      const thumbSrc = itemPreviewSrc(equippedWeaponId);
+
+      const card = document.createElement('div');
+      card.className = 'loadout-mini-slot-card' + (isTarget ? ' is-active-target' : '');
+      card.dataset.role = sec.role;
+      card.dataset.slot = slotInfo.slot;
+      card.setAttribute('role', 'button');
+      card.setAttribute('tabindex', '0');
+
+      card.innerHTML = `
+        <div class="slot-card-top">
+          <span class="slot-card-key">${slotInfo.keyLabel}</span>
+          <span class="slot-card-type">${slotInfo.label}</span>
+        </div>
+        <div class="slot-card-body">
+          <div class="slot-card-thumb-wrap">
+            <img class="slot-card-thumb" src="${thumbSrc}" alt="${weaponName}" onerror="this.onerror=null;this.src='/store/weapons/militiaCarbine.png';" />
+          </div>
+          <div class="slot-card-info">
+            <div class="slot-card-weapon-name" title="${weaponName}">${weaponName}</div>
+            <div class="slot-card-status">${isTarget ? '★ Active Target' : 'Click to Select'}</div>
+          </div>
+        </div>
+      `;
+
+      card.addEventListener('click', () => {
+        activeTargetLoadout = { role: sec.role, slot: slotInfo.slot };
+        renderDedicatedLoadoutSlots();
+        refreshInventoryUi();
+        if (storeStatus) {
+          storeStatus.textContent = `Target slot: ${sec.title} — ${slotInfo.label}. Select a weapon below to equip.`;
+          storeStatus.style.color = '#8ee8ff';
+        }
+      });
+
+      cardsGrid.appendChild(card);
     }
-    card.appendChild(options);
-    grid.appendChild(card);
+
+    roleSection.appendChild(cardsGrid);
+    rolesContainer.appendChild(roleSection);
   }
-  inventoryLoadoutSlotsEl.appendChild(grid);
+
+  inventoryLoadoutSlotsEl.appendChild(rolesContainer);
 }
 
 function refreshInventoryUi() {
@@ -5960,6 +6636,15 @@ function refreshStoreUi() {
     updatePreviewActionButton();
   }
 }
+
+function renderStore() {
+  refreshStoreUi();
+}
+function renderInventory() {
+  refreshInventoryUi();
+}
+window.renderStore = renderStore;
+window.renderInventory = renderInventory;
 
 function close3dPreviewModal() {
   preview3dActive = false;
@@ -6373,26 +7058,6 @@ function bindCharacterHoverPreview() {
   document.addEventListener('keydown', (event) => {
     if (event.key === 'Escape') hideCharacterHoverPreview();
   });
-}
-
-function readStoredStarter() {
-  let gender = null, skinId = null, locked = false;
-  try {
-    gender = localStorage.getItem(LS_STARTER_GENDER);
-    skinId = localStorage.getItem(LS_STARTER_SKIN);
-    locked = localStorage.getItem(LS_GENDER_LOCKED) === 'true';
-    if (!skinId) {
-      const model = localStorage.getItem(LS_STARTER_MODEL);
-      if (model === 'Casual_w.glb') skinId = FEMALE_STARTER_ID;
-      else if (model === 'Casual_Character.glb') skinId = MALE_STARTER_ID;
-    }
-  } catch (err) {}
-  if (gender !== 'male' && gender !== 'female') gender = null;
-  if (!gender && skinId) gender = skinId === FEMALE_STARTER_ID ? 'female' : 'male';
-  if (gender && !skinId) skinId = STARTER_BY_GENDER[gender] ? STARTER_BY_GENDER[gender].id : null;
-  if (skinId && !STARTER_SKIN_IDS.includes(skinId)) skinId = null;
-  if (gender || skinId) locked = true;
-  return { gender, skinId, locked };
 }
 
 function persistStarterChoice(gender) {
@@ -6839,12 +7504,24 @@ function attachSocketListeners() {
       try { localStorage.setItem('prophunt.playerId', data.playerId); } catch (e) {}
       persistentPlayerId = data.playerId;
       if (data.gender) {
+        starterGender = data.gender;
+        hasChosenStarter = true;
+        chosenStarterSkinId = data.gender === 'female' ? FEMALE_STARTER_ID : MALE_STARTER_ID;
         localStorage.setItem(LS_STARTER_GENDER, data.gender);
         const starter = STARTER_BY_GENDER[data.gender];
         if (starter) {
           localStorage.setItem(LS_STARTER_MODEL, starter.file);
           localStorage.setItem(LS_STARTER_SKIN, starter.id);
+          if (data.gender === 'female' && (!myEquippedSkin || myEquippedSkin === MALE_STARTER_ID)) {
+            localStorage.setItem(LS_EQUIPPED_SKIN, starter.id);
+          }
         }
+      }
+      if (data.equippedSkin) {
+        const cleanSkin = cleanSkinId(data.equippedSkin) || data.equippedSkin;
+        myEquippedSkin = cleanSkin;
+        myLoadout.equippedSkin = cleanSkin;
+        try { localStorage.setItem(LS_EQUIPPED_SKIN, cleanSkin); } catch (e) {}
       }
       if (typeof data.genderLocked === 'boolean') {
         localStorage.setItem(LS_GENDER_LOCKED, data.genderLocked ? 'true' : 'false');
@@ -6873,12 +7550,24 @@ function attachSocketListeners() {
       try { localStorage.setItem('prophunt.playerId', data.playerId); } catch (e) {}
       persistentPlayerId = data.playerId;
       if (data.gender) {
+        starterGender = data.gender;
+        hasChosenStarter = true;
+        chosenStarterSkinId = data.gender === 'female' ? FEMALE_STARTER_ID : MALE_STARTER_ID;
         localStorage.setItem(LS_STARTER_GENDER, data.gender);
         const starter = STARTER_BY_GENDER[data.gender];
         if (starter) {
           localStorage.setItem(LS_STARTER_MODEL, starter.file);
           localStorage.setItem(LS_STARTER_SKIN, starter.id);
+          if (data.gender === 'female' && (!myEquippedSkin || myEquippedSkin === MALE_STARTER_ID)) {
+            localStorage.setItem(LS_EQUIPPED_SKIN, starter.id);
+          }
         }
+      }
+      if (data.equippedSkin) {
+        const cleanSkin = cleanSkinId(data.equippedSkin) || data.equippedSkin;
+        myEquippedSkin = cleanSkin;
+        myLoadout.equippedSkin = cleanSkin;
+        try { localStorage.setItem(LS_EQUIPPED_SKIN, cleanSkin); } catch (e) {}
       }
       if (typeof data.genderLocked === 'boolean') {
         localStorage.setItem(LS_GENDER_LOCKED, data.genderLocked ? 'true' : 'false');
@@ -6900,12 +7589,24 @@ function attachSocketListeners() {
       try { localStorage.setItem('prophunt.playerId', data.playerId); } catch (e) {}
       persistentPlayerId = data.playerId;
       if (data.gender) {
+        starterGender = data.gender;
+        hasChosenStarter = true;
+        chosenStarterSkinId = data.gender === 'female' ? FEMALE_STARTER_ID : MALE_STARTER_ID;
         localStorage.setItem(LS_STARTER_GENDER, data.gender);
         const starter = STARTER_BY_GENDER[data.gender];
         if (starter) {
           localStorage.setItem(LS_STARTER_MODEL, starter.file);
           localStorage.setItem(LS_STARTER_SKIN, starter.id);
+          if (data.gender === 'female' && (!myEquippedSkin || myEquippedSkin === MALE_STARTER_ID)) {
+            localStorage.setItem(LS_EQUIPPED_SKIN, starter.id);
+          }
         }
+      }
+      if (data.equippedSkin) {
+        const cleanSkin = cleanSkinId(data.equippedSkin) || data.equippedSkin;
+        myEquippedSkin = cleanSkin;
+        myLoadout.equippedSkin = cleanSkin;
+        try { localStorage.setItem(LS_EQUIPPED_SKIN, cleanSkin); } catch (e) {}
       }
       if (typeof data.genderLocked === 'boolean') {
         localStorage.setItem(LS_GENDER_LOCKED, data.genderLocked ? 'true' : 'false');
@@ -7005,6 +7706,61 @@ function attachSocketListeners() {
       refreshCharacterPreview();
     }
   });
+
+  socket.on('equipLoadoutWeaponResult', (data) => {
+    if (data && data.ok) {
+      if (data.equippedLoadout) {
+        myEquippedLoadout = cloneEquippedLoadout(data.equippedLoadout);
+        try { localStorage.setItem(LS_EQUIPPED_LOADOUT, JSON.stringify(myEquippedLoadout)); } catch (e) {}
+      }
+      if (data.loadout) {
+        myLoadout.primaryGun = myEquippedLoadout.hunter.primary;
+        myLoadout.secondaryGun = myEquippedLoadout.hunter.secondary;
+        myLoadout.primaryKnife = myEquippedLoadout.prop.primary;
+        myLoadout.secondaryKnife = myEquippedLoadout.prop.secondary;
+      }
+      applyWalletPayload(data);
+      renderDedicatedLoadoutSlots();
+      refreshInventoryUi();
+      refreshCharacterPreview();
+      updateWeaponHud();
+      if (hasJoined && amAlive && matchState === 'playing') {
+        updateLocalFirstPersonWeaponModel();
+        updateRemotePlayerWeaponModel(myId);
+      }
+    } else if (data && !data.ok && data.message) {
+      if (storeStatus) {
+        storeStatus.textContent = data.message;
+        storeStatus.style.color = '#ff8a7a';
+      }
+    }
+  });
+
+  function handleWeaponSwitchedEvent(data) {
+    if (!data || !data.id) return;
+    const targetId = data.id;
+    const newSlot = data.activeWeaponSlot || data.weaponSlot || 'primary';
+    const newWeaponId = data.activeWeaponId || data.weaponId;
+
+    if (players && players[targetId]) {
+      players[targetId].activeWeaponSlot = newSlot;
+      if (newWeaponId) players[targetId].activeWeaponId = newWeaponId;
+    }
+
+    if (targetId === myId) {
+      if (equippedWeapon !== newSlot) {
+        equippedWeapon = newSlot;
+        updateWeaponHud();
+      }
+      updateLocalFirstPersonWeaponModel();
+    } else {
+      updateRemotePlayerWeaponModel(targetId);
+    }
+  }
+
+  socket.on('weaponSwitched', handleWeaponSwitchedEvent);
+  socket.on('playerWeaponSwitched', handleWeaponSwitchedEvent);
+  socket.on('playerWeaponUpdated', handleWeaponSwitchedEvent);
 
   socket.on('init', (data) => {
     myId = data.id; players = data.players; npcs = data.npcs || {}; props = data.props; map = data.map || [];
@@ -7233,6 +7989,10 @@ function attachSocketListeners() {
       localX = constrained.x; localZ = constrained.z;
       camera.position.set(localX, PLAYER_EYE_HEIGHT, localZ); resetFloorTracking();
       myHealth = 100; updateHealthDisplay(); hideDeathScreen(); showHud();
+      equippedWeapon = 'primary';
+      updateWeaponHud();
+      updateLocalFirstPersonWeaponModel();
+      if (socket) socket.emit('switchWeapon', { slot: 'primary' });
     }
 
     updatePlayerMeshes(); updateNPCMeshes(); updateLootMeshes(); updateLobbyStats();
@@ -7399,6 +8159,7 @@ function attachSocketListeners() {
 
   socket.on('died', () => {
     amAlive = false; radarContacts = {}; isAiming = false; cancelHeal(); isCrouching = false;
+    if (fpsWeaponGroup) fpsWeaponGroup.visible = false;
     updateWeaponHud(); updateRoleDisplay(); updateHealthDisplay(); showDeathScreen();
     updateDisguiseHotbarVisibility();
   });
@@ -7476,7 +8237,9 @@ function attachSocketListeners() {
       }
     }
     if (data.disguiseProps) setDisguiseProps(data.disguiseProps);
-    resetCombatState(); updatePlayerMeshes(); updateRoleDisplay(); updateHealthDisplay(); updateLobbyStats(); showHud(); updateTimerDisplay(); updateLobbyUi();
+    resetCombatState();
+    if (socket) socket.emit('switchWeapon', { slot: 'primary' });
+    updatePlayerMeshes(); updateRoleDisplay(); updateHealthDisplay(); updateLobbyStats(); showHud(); updateTimerDisplay(); updateLobbyUi();
     updateDisguiseHotbarVisibility();
   });
 }
@@ -7523,6 +8286,16 @@ window.addEventListener('keyup', (event) => {
   if (event.code === 'Space') { keys.space = false; }
   if (key === 'c' || key === 'control') { isCrouching = false; }
 });
+
+window.addEventListener('wheel', (event) => {
+  if (!hasJoined || !amAlive || !controls || !controls.isLocked) return;
+  if (isInputOrModalActive()) return;
+  if (event.deltaY > 0) {
+    switchWeapon('secondary');
+  } else if (event.deltaY < 0) {
+    switchWeapon('primary');
+  }
+}, { passive: true });
 
 function resetInputState() {
   keys.w = false; keys.a = false; keys.s = false; keys.d = false; keys.space = false;
@@ -7665,6 +8438,7 @@ function handleShoot() {
   if (ammo[equippedWeapon] <= 0) { startReload(); return; }
 
   lastShotTimeByWeapon[equippedWeapon] = now; ammo[equippedWeapon]--; updateWeaponHud();
+  triggerWeaponFireFx();
   camera.getWorldDirection(tmpDir);
   if (tmpDir.lengthSq() < 0.000001) return;
 
@@ -7684,6 +8458,7 @@ function handleMeleeAttack() {
   const me = players[myId];
   const disguised = Boolean(isDisguised || (me && (me.isProp || me.propId || me.isDisguised || me.disguise)));
   if (!socket || !hasJoined || matchState !== 'playing' || myRole !== 'prop' || !amAlive || disguised) return;
+  triggerWeaponFireFx();
   socket.emit('meleeAttack'); triggerMeleeSwingFeedback();
 }
 
@@ -7701,8 +8476,32 @@ function updateHealProgress() {
 }
 
 function switchWeapon(weaponKey) {
-  if (!hasJoined || !amAlive || myRole !== 'hunter' || !WEAPONS[weaponKey] || weaponKey === equippedWeapon) return;
-  isReloading = false; reloadEndsAt = 0; equippedWeapon = weaponKey; updateWeaponHud();
+  if (!hasJoined || !amAlive) return;
+  const targetSlot = (weaponKey === '2' || weaponKey === 'secondary') ? 'secondary' : 'primary';
+  if (targetSlot === equippedWeapon) return;
+
+  if (myRole === 'hunter') {
+    isReloading = false;
+    reloadEndsAt = 0;
+  }
+  equippedWeapon = targetSlot;
+  updateWeaponHud();
+  updateLocalFirstPersonWeaponModel();
+
+  if (players && players[myId]) {
+    players[myId].activeWeaponSlot = targetSlot;
+    const role = myRole === 'prop' ? 'prop' : 'hunter';
+    const roleLoadout = (myEquippedLoadout && myEquippedLoadout[role]) || DEFAULT_EQUIPPED_LOADOUT[role];
+    players[myId].activeWeaponId = roleLoadout[targetSlot] || DEFAULT_EQUIPPED_LOADOUT[role][targetSlot];
+  }
+
+  if (socket) {
+    socket.emit('switchWeapon', {
+      slot: targetSlot,
+      weaponSlot: targetSlot,
+      weaponType: targetSlot
+    });
+  }
 }
 
 function startReload() {
@@ -7718,6 +8517,10 @@ function updateReload() {
 }
 
 function equippedItemId(slot) {
+  if (slot === 'primaryGun') return (myEquippedLoadout && myEquippedLoadout.hunter && myEquippedLoadout.hunter.primary) || myLoadout.primaryGun;
+  if (slot === 'secondaryGun') return (myEquippedLoadout && myEquippedLoadout.hunter && myEquippedLoadout.hunter.secondary) || myLoadout.secondaryGun;
+  if (slot === 'primaryKnife') return (myEquippedLoadout && myEquippedLoadout.prop && myEquippedLoadout.prop.primary) || myLoadout.primaryKnife;
+  if (slot === 'secondaryKnife') return (myEquippedLoadout && myEquippedLoadout.prop && myEquippedLoadout.prop.secondary) || myLoadout.secondaryKnife;
   const id = myLoadout[slot];
   if (STORE_CATALOG[id] && myInventory.includes(id)) return id;
   return slot === 'equippedSkin' ? defaultEquippedSkinId() : DEFAULT_LOADOUT[slot];
@@ -8072,21 +8875,38 @@ function initPropHotbar() {
 function updateWeaponHud() {
   if (!weaponHud) return;
   const isHunter = myRole === 'hunter';
+  const isProp = myRole === 'prop';
   const visible = hasJoined && amAlive && matchState === 'playing';
   weaponHud.classList.toggle('hidden', !visible);
   if (!visible) return;
 
-  if (weaponHudName) weaponHudName.textContent = isHunter ? equippedItemName(equippedWeapon === 'secondary' ? 'secondaryGun' : 'primaryGun') : equippedItemName('primaryKnife');
+  const role = isProp ? 'prop' : 'hunter';
+  const roleLoadout = (myEquippedLoadout && myEquippedLoadout[role]) || DEFAULT_EQUIPPED_LOADOUT[role];
+  const activeWeaponId = (equippedWeapon === 'secondary') ? roleLoadout.secondary : roleLoadout.primary;
+  const activeItem = STORE_CATALOG[activeWeaponId] || WEAPON_REGISTRY.find(w => w.id === activeWeaponId);
+  const activeWeaponName = activeItem ? getItemDisplayName(activeItem) : (activeWeaponId || '—');
+
+  if (weaponHudName) weaponHudName.textContent = activeWeaponName;
   if (weaponHudAmmo) {
     weaponHudAmmo.classList.toggle('hidden', !isHunter);
     if (isHunter) {
-      const weapon = WEAPONS[equippedWeapon];
-      weaponHudAmmo.textContent = `${ammo[equippedWeapon]} / ${weapon.ammo}`;
-      weaponHudAmmo.classList.toggle('ammo-low', ammo[equippedWeapon] <= 0);
+      const weapon = WEAPONS[equippedWeapon] || WEAPONS.primary;
+      const currentAmmo = ammo[equippedWeapon] !== undefined ? ammo[equippedWeapon] : weapon.ammo;
+      weaponHudAmmo.textContent = `${currentAmmo} / ${weapon.ammo}`;
+      weaponHudAmmo.classList.toggle('ammo-low', currentAmmo <= 0);
     }
   }
   if (weaponHudReload) weaponHudReload.classList.toggle('hidden', !(isHunter && isReloading));
-  if (weaponHudKnife) weaponHudKnife.textContent = isHunter ? `Melee: ${equippedItemName('primaryKnife')}` : 'LMB melee (undisguised)';
+  if (weaponHudKnife) {
+    const slotLabel = equippedWeapon === 'secondary' ? '[2] Secondary' : '[1] Primary';
+    if (isHunter) {
+      const meleeId = (myEquippedLoadout && myEquippedLoadout.prop && myEquippedLoadout.prop.primary) || 'fieldBlade';
+      const meleeItem = STORE_CATALOG[meleeId];
+      weaponHudKnife.textContent = `${slotLabel} · Melee: ${meleeItem ? getItemDisplayName(meleeItem) : 'Blade'}`;
+    } else {
+      weaponHudKnife.textContent = `${slotLabel} · LMB attack (undisguised)`;
+    }
+  }
 }
 
 function resetCombatState() {
@@ -8099,6 +8919,7 @@ function resetCombatState() {
   if (hunterRegenIcon) hunterRegenIcon.classList.add('hidden');
   if (propHealIndicator) propHealIndicator.classList.add('hidden');
   updateWeaponHud();
+  updateLocalFirstPersonWeaponModel();
   updateDisguiseHotbarVisibility();
 }
 
@@ -8556,7 +9377,7 @@ function animate() {
     if (lobbyComputerCubeMat) lobbyComputerCubeMat.emissiveIntensity = 0.65 + 0.35 * (0.5 + 0.5 * Math.sin(performance.now() * 0.002));
   }
 
-  updateAimDownSights(dt); updateCrouch(dt); updateHealProgress(); updateReload();
+  updateAimDownSights(dt); updateFirstPersonWeapon(dt); updateCrouch(dt); updateHealProgress(); updateReload();
   updateDamageFlash(); updateDisguiseNotification(); updateMeleeIndicator(); updateTracers();
   updateDayNightCycle(dt); updateFountain(dt);
   updateDisguiseHotbarVisibility();

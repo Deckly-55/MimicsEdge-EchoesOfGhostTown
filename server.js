@@ -48,6 +48,10 @@ app.post('/api/auth/token', async (req, res) => {
     });
     if (!account) return res.status(401).json({ ok: false, message: 'Invalid or expired session token' });
     const walletData = parseWalletDoc(account);
+    // Backward compatibility: automatically initialize and save equippedLoadout if missing
+    if (dbPlayers && (!account.equippedLoadout || !account.equippedLoadout.hunter || !account.equippedLoadout.prop)) {
+      await dbPlayers.updateOne({ _id: account._id }, { $set: { equippedLoadout: walletData.equippedLoadout } }).catch(() => {});
+    }
     return res.json({
       ok: true,
       username: account.username,
@@ -57,13 +61,70 @@ app.post('/api/auth/token', async (req, res) => {
       displayName: account.username,
       coins: walletData.coins,
       inventory: walletData.inventory,
+      ownedSkins: walletData.ownedSkins,
+      ownedWeapons: walletData.ownedWeapons,
       loadout: walletData.loadout,
+      equippedLoadout: walletData.equippedLoadout,
       equippedSkin: walletData.equippedSkin,
-      gender: account.gender || null,
+      gender: account.gender || walletData.gender || null,
       genderLocked: !!account.genderLocked
     });
   } catch (err) {
     return res.status(500).json({ ok: false, message: 'Authentication error' });
+  }
+});
+
+app.post('/api/loadout/equip', async (req, res) => {
+  if (!dbPlayers) return res.status(503).json({ ok: false, message: 'Database unavailable' });
+  const { username, sessionToken, role, slot, weaponId } = req.body || {};
+  if (!username || !sessionToken) return res.status(401).json({ ok: false, message: 'Authentication required' });
+  const cleanRole = typeof role === 'string' ? role.toLowerCase().trim() : '';
+  const cleanSlot = typeof slot === 'string' ? slot.toLowerCase().trim() : '';
+  if (cleanRole !== 'hunter' && cleanRole !== 'prop') return res.status(400).json({ ok: false, message: 'Invalid role' });
+  if (cleanSlot !== 'primary' && cleanSlot !== 'secondary') return res.status(400).json({ ok: false, message: 'Invalid slot' });
+
+  try {
+    const account = await dbPlayers.findOne({
+      username: { $regex: new RegExp('^' + String(username).trim().replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '$', 'i') },
+      sessionToken: String(sessionToken).trim()
+    });
+    if (!account) return res.status(401).json({ ok: false, message: 'Invalid or expired session token' });
+
+    const cleanId = cleanItemId(weaponId) || weaponId;
+    const item = findStoreItem(weaponId) || findStoreItem(cleanId) || itemForId(cleanId) || itemForId(weaponId);
+    if (!item || item.type === 'skin') return res.status(400).json({ ok: false, message: 'Invalid weapon' });
+
+    if (cleanRole === 'hunter' && (item.type === 'propWeapon' || item.slot === 'primaryKnife' || item.slot === 'secondaryKnife')) {
+      return res.status(400).json({ ok: false, message: 'Weapon is not suitable for Hunter role' });
+    }
+    if (cleanRole === 'prop' && (item.type === 'hunterWeapon' || item.slot === 'primaryGun' || item.slot === 'secondaryGun')) {
+      return res.status(400).json({ ok: false, message: 'Weapon is not suitable for Prop role' });
+    }
+
+    const walletData = parseWalletDoc(account);
+    const isOwned = checkWeaponOwnership(walletData, item, account);
+    if (!isOwned) return res.status(403).json({ ok: false, message: 'Weapon not owned' });
+
+    const legacySlot = cleanRole === 'hunter'
+      ? (cleanSlot === 'secondary' ? 'secondaryGun' : 'primaryGun')
+      : (cleanSlot === 'secondary' ? 'secondaryKnife' : 'primaryKnife');
+
+    const update = {
+      [`equippedLoadout.${cleanRole}.${cleanSlot}`]: item.id,
+      [`loadout.${legacySlot}`]: item.id
+    };
+    await dbPlayers.updateOne({ _id: account._id }, { $set: update, $addToSet: { inventory: item.id, ownedWeapons: item.id } });
+    const fresh = parseWalletDoc(await dbPlayers.findOne({ _id: account._id }));
+    return res.json({
+      ok: true,
+      role: cleanRole,
+      slot: cleanSlot,
+      weaponId: item.id,
+      equippedLoadout: fresh.equippedLoadout,
+      loadout: fresh.loadout
+    });
+  } catch (err) {
+    return res.status(500).json({ ok: false, message: 'Error equipping loadout weapon' });
   }
 });
 
@@ -133,7 +194,15 @@ const PROP_SURVIVAL_COINS = 10;
 const MALE_STARTER_ID = 'Casual_Character';
 const FEMALE_STARTER_ID = 'Casual_w';
 const STARTER_SKIN_IDS = [MALE_STARTER_ID, FEMALE_STARTER_ID];
-const FREE_WEAPON_IDS = ['standardRifle', 'sidearmPistol', 'fieldBlade', 'throwingKnife'];
+const FREE_WEAPON_IDS = [
+  'standardRifle',
+  'militiaCarbine',
+  'sidearmPistol',
+  'watchman9mm',
+  'fieldBlade',
+  'throwingKnife',
+  'Arrow'
+];
 
 const STORE_ITEMS = {
   // — Default Starter Skins (free) —
@@ -468,6 +537,31 @@ for (const item of Object.values(STORE_ITEMS)) {
 // The five persistent loadout slots stored on every player document.
 const LOADOUT_SLOTS = ['equippedSkin', 'primaryGun', 'secondaryGun', 'primaryKnife', 'secondaryKnife'];
 
+// 2 main categories (Hunter & Prop) and 4 slots for equipped loadout weapons
+const DEFAULT_EQUIPPED_LOADOUT = {
+  hunter: {
+    primary: 'standardRifle',
+    secondary: 'sidearmPistol'
+  },
+  prop: {
+    primary: 'fieldBlade',
+    secondary: 'throwingKnife'
+  }
+};
+
+function cloneEquippedLoadout(source) {
+  return {
+    hunter: {
+      primary: (source && source.hunter && source.hunter.primary) || DEFAULT_EQUIPPED_LOADOUT.hunter.primary,
+      secondary: (source && source.hunter && source.hunter.secondary) || DEFAULT_EQUIPPED_LOADOUT.hunter.secondary
+    },
+    prop: {
+      primary: (source && source.prop && source.prop.primary) || DEFAULT_EQUIPPED_LOADOUT.prop.primary,
+      secondary: (source && source.prop && source.prop.secondary) || DEFAULT_EQUIPPED_LOADOUT.prop.secondary
+    }
+  };
+}
+
 // The free kit every account starts with (also used to migrate legacy docs).
 // Male starter is the fallback default; female starter is also free.
 const DEFAULT_LOADOUT = {
@@ -611,6 +705,127 @@ function itemForId(itemId) {
   return findStoreItem(itemId);
 }
 
+function isStarterOrFreeWeapon(weaponOrId) {
+  if (!weaponOrId) return false;
+  const rawId = (typeof weaponOrId === 'object') ? (weaponOrId.id || weaponOrId.file || '') : String(weaponOrId);
+  const clean = cleanItemId(rawId) || rawId;
+  const item = (typeof weaponOrId === 'object' && weaponOrId.type) ? weaponOrId : (findStoreItem(rawId) || findStoreItem(clean));
+
+  if (item) {
+    if ((typeof item.cost === 'number' && item.cost <= 0) || (typeof item.price === 'number' && item.price <= 0)) {
+      return true;
+    }
+  }
+
+  const freeNorms = new Set([
+    'standardrifle',
+    'militiacarbine',
+    'sidearmpistol',
+    'watchman9mm',
+    'fieldblade',
+    'throwingknife',
+    'arrow'
+  ]);
+
+  if (freeNorms.has(normalizeLookupKey(rawId)) || freeNorms.has(normalizeLookupKey(clean))) {
+    return true;
+  }
+  if (item) {
+    if (freeNorms.has(normalizeLookupKey(item.id))) return true;
+    if (item.file && freeNorms.has(normalizeLookupKey(item.file))) return true;
+  }
+
+  return false;
+}
+
+function matchesWeapon(candidateId, targetItem) {
+  if (!candidateId || !targetItem) return false;
+  if (typeof candidateId === 'object') {
+    candidateId = candidateId.id || candidateId.file || candidateId.weaponId || candidateId.itemId || '';
+  }
+  if (typeof candidateId !== 'string' || !candidateId.trim()) return false;
+  const targetId = targetItem.id;
+  const targetFile = targetItem.file;
+
+  if (candidateId === targetId) return true;
+  if (candidateId.toLowerCase() === targetId.toLowerCase()) return true;
+
+  const cleanCand = cleanItemId(candidateId);
+  const cleanTarget = cleanItemId(targetId);
+  if (cleanCand && cleanTarget && cleanCand.toLowerCase() === cleanTarget.toLowerCase()) return true;
+
+  const normCand = normalizeLookupKey(candidateId);
+  const normTarget = normalizeLookupKey(targetId);
+  if (normCand && normTarget && normCand === normTarget) return true;
+
+  if (targetFile) {
+    const cleanFile = cleanItemId(targetFile);
+    if (cleanCand && cleanFile && cleanCand.toLowerCase() === cleanFile.toLowerCase()) return true;
+    const normFile = normalizeLookupKey(targetFile);
+    if (normCand && normFile && normCand === normFile) return true;
+  }
+
+  const found = findStoreItem(candidateId);
+  if (found && (found.id === targetId || (found.file && targetFile && found.file.toLowerCase() === targetFile.toLowerCase()))) {
+    return true;
+  }
+
+  return false;
+}
+
+function checkWeaponOwnership(target, item, dbDoc) {
+  if (!item) return false;
+  if (isStarterOrFreeWeapon(item)) return true;
+
+  const sources = [];
+  if (target && typeof target === 'object') sources.push(target);
+  if (dbDoc && typeof dbDoc === 'object' && dbDoc !== target) sources.push(dbDoc);
+
+  const arrayKeys = [
+    'inventory',
+    'ownedWeapons',
+    'ownedItems',
+    'ownedPrimaryGuns',
+    'ownedSecondaryGuns',
+    'ownedGuns',
+    'ownedKnives',
+    'weapons',
+    'items',
+    'guns',
+    'knives'
+  ];
+
+  for (const src of sources) {
+    for (const key of arrayKeys) {
+      const arr = src[key];
+      if (Array.isArray(arr)) {
+        for (const candidate of arr) {
+          if (matchesWeapon(candidate, item)) return true;
+        }
+      }
+    }
+
+    if (src.equippedLoadout && typeof src.equippedLoadout === 'object') {
+      const el = src.equippedLoadout;
+      if (el.hunter) {
+        if (matchesWeapon(el.hunter.primary, item) || matchesWeapon(el.hunter.secondary, item)) return true;
+      }
+      if (el.prop) {
+        if (matchesWeapon(el.prop.primary, item) || matchesWeapon(el.prop.secondary, item)) return true;
+      }
+    }
+    if (src.loadout && typeof src.loadout === 'object') {
+      const l = src.loadout;
+      if (matchesWeapon(l.primaryGun, item) || matchesWeapon(l.secondaryGun, item) ||
+          matchesWeapon(l.primaryKnife, item) || matchesWeapon(l.secondaryKnife, item)) {
+        return true;
+      }
+    }
+  }
+
+  return false;
+}
+
 // Normalizes an inventory: keeps known item ids, drops junk/dupes and
 // guarantees the free weapon kit is present. `source` may be a plain array OR
 // a wallet/player/doc object; when it is an object we read the account's chosen
@@ -618,19 +833,57 @@ function itemForId(itemId) {
 // that ONLY that starter is kept and the opposite uniform is stripped — the
 // starter is exclusive, never both. `preferredStarter` overrides the lookup.
 function normalizeInventory(source, preferredStarter) {
-  const arr = Array.isArray(source) ? source : (source && Array.isArray(source.inventory) ? source.inventory : null);
   const set = new Set();
-  if (arr) {
-    for (const id of arr) {
-      if (typeof id !== 'string') continue;
-      if (id === 'default') {
-        set.add(MALE_STARTER_ID);
-        continue;
+
+  const addResolvedItem = (id) => {
+    if (!id) return;
+    if (typeof id === 'object') {
+      id = id.id || id.itemId || id.weaponId || id.skinId || id.file || id.name || null;
+    }
+    if (typeof id !== 'string') return;
+    const trimmed = id.trim();
+    if (!trimmed) return;
+    if (trimmed === 'default') {
+      set.add(MALE_STARTER_ID);
+      return;
+    }
+    const found = findStoreItem(trimmed);
+    if (found && found.id) {
+      set.add(found.id);
+      return;
+    }
+    const clean = cleanItemId(trimmed);
+    if (STORE_ITEMS[clean]) set.add(clean);
+    else if (STORE_ITEMS[trimmed]) set.add(trimmed);
+  };
+
+  if (Array.isArray(source)) {
+    for (const id of source) addResolvedItem(id);
+  } else if (source && typeof source === 'object') {
+    const arrayKeys = [
+      'inventory',
+      'ownedSkins',
+      'ownedWeapons',
+      'ownedItems',
+      'ownedPrimaryGuns',
+      'ownedSecondaryGuns',
+      'ownedGuns',
+      'ownedKnives',
+      'weapons',
+      'items',
+      'guns',
+      'knives'
+    ];
+    for (const key of arrayKeys) {
+      const arr = source[key];
+      if (Array.isArray(arr)) {
+        for (const id of arr) addResolvedItem(id);
       }
-      if (STORE_ITEMS[id]) set.add(id);
     }
   }
+
   for (const id of DEFAULT_INVENTORY) set.add(id); // free weapon kit, no starters
+  for (const id of FREE_WEAPON_IDS) set.add(id);
 
   // If source carries a valid equipped skin, ensure it is preserved in inventory
   if (source && typeof source === 'object' && !Array.isArray(source)) {
@@ -654,11 +907,86 @@ function normalizeInventory(source, preferredStarter) {
     for (const id of STARTER_SKIN_IDS) if (id !== keep) set.delete(id);
     set.add(keep);
   } else if (source && typeof source === 'object' && !Array.isArray(source)) {
-    // No explicit starter yet: default to the male starter, stripping female.
-    for (const id of STARTER_SKIN_IDS) if (id !== MALE_STARTER_ID) set.delete(id);
-    set.add(MALE_STARTER_ID);
+    if (set.has(FEMALE_STARTER_ID) && !set.has(MALE_STARTER_ID)) {
+      set.delete(MALE_STARTER_ID);
+      set.add(FEMALE_STARTER_ID);
+    } else {
+      // Default to the male starter, stripping female.
+      for (const id of STARTER_SKIN_IDS) if (id !== MALE_STARTER_ID) set.delete(id);
+      set.add(MALE_STARTER_ID);
+    }
   }
   return Array.from(set);
+}
+
+// Normalizes the 4-slot weapon loadout across hunter & prop categories.
+// Preserves previously equipped weapons from legacyLoadout or fallback to default starters.
+function normalizeEquippedLoadout(equippedLoadout, inventory, legacyLoadout) {
+  const owned = new Set(inventory || DEFAULT_INVENTORY);
+  for (const id of FREE_WEAPON_IDS) owned.add(id);
+  for (const [id, item] of Object.entries(STORE_ITEMS)) {
+    if (item && ((typeof item.cost === 'number' && item.cost <= 0) || (typeof item.price === 'number' && item.price <= 0) || isStarterOrFreeWeapon(item))) {
+      owned.add(id);
+    }
+  }
+
+  const isWeaponValidForRole = (weaponId, expectedRole) => {
+    if (!weaponId || typeof weaponId !== 'string') return false;
+    const clean = cleanItemId(weaponId) || weaponId;
+    const item = findStoreItem(weaponId) || findStoreItem(clean) || STORE_ITEMS[clean] || STORE_ITEMS[weaponId];
+    if (!item || item.type === 'skin') return false;
+    const isOwned = isStarterOrFreeWeapon(item) || isStarterOrFreeWeapon(weaponId) || isStarterOrFreeWeapon(clean) ||
+      owned.has(item.id) || owned.has(weaponId) || owned.has(clean) ||
+      Array.from(owned).some(candidate => matchesWeapon(candidate, item));
+    if (!isOwned) return false;
+    if (expectedRole === 'hunter' && (item.type === 'propWeapon' || item.slot === 'primaryKnife' || item.slot === 'secondaryKnife')) {
+      return false;
+    }
+    if (expectedRole === 'prop' && (item.type === 'hunterWeapon' || item.slot === 'primaryGun' || item.slot === 'secondaryGun')) {
+      return false;
+    }
+    return true;
+  };
+
+  const resolveSlot = (eqWeapon, legWeapon, role, slot) => {
+    if (isWeaponValidForRole(eqWeapon, role)) {
+      const item = findStoreItem(eqWeapon) || STORE_ITEMS[eqWeapon] || STORE_ITEMS[cleanItemId(eqWeapon)];
+      return item ? item.id : eqWeapon;
+    }
+    if (isWeaponValidForRole(legWeapon, role)) {
+      const item = findStoreItem(legWeapon) || STORE_ITEMS[legWeapon] || STORE_ITEMS[cleanItemId(legWeapon)];
+      return item ? item.id : legWeapon;
+    }
+    return DEFAULT_EQUIPPED_LOADOUT[role][slot];
+  };
+
+  const eq = (equippedLoadout && typeof equippedLoadout === 'object') ? equippedLoadout : {};
+  const leg = (legacyLoadout && typeof legacyLoadout === 'object') ? legacyLoadout : {};
+
+  return {
+    hunter: {
+      primary: resolveSlot(eq.hunter && eq.hunter.primary, leg.primaryGun, 'hunter', 'primary'),
+      secondary: resolveSlot(eq.hunter && eq.hunter.secondary, leg.secondaryGun, 'hunter', 'secondary')
+    },
+    prop: {
+      primary: resolveSlot(eq.prop && eq.prop.primary, leg.primaryKnife, 'prop', 'primary'),
+      secondary: resolveSlot(eq.prop && eq.prop.secondary, leg.secondaryKnife, 'prop', 'secondary')
+    }
+  };
+}
+
+function assignPlayerRoleWeapons(player, initialSlot = 'primary') {
+  if (!player) return;
+  const role = (player.role === 'prop') ? 'prop' : 'hunter';
+  const loadout = player.equippedLoadout || DEFAULT_EQUIPPED_LOADOUT;
+  const roleLoadout = (loadout && loadout[role]) || DEFAULT_EQUIPPED_LOADOUT[role];
+
+  player.roleWeapons = {
+    primary: roleLoadout.primary || DEFAULT_EQUIPPED_LOADOUT[role].primary,
+    secondary: roleLoadout.secondary || DEFAULT_EQUIPPED_LOADOUT[role].secondary
+  };
+  player.activeWeaponSlot = (initialSlot === 'secondary') ? 'secondary' : 'primary';
+  player.activeWeaponId = player.roleWeapons[player.activeWeaponSlot];
 }
 
 // Normalizes a loadout object: every slot must reference an OWNED item or it
@@ -709,7 +1037,14 @@ function normalizeLoadout(loadout, inventory, legacyEquippedSkin) {
 // everywhere else (in-memory wallet, live player object, socket payloads).
 function parseWalletDoc(doc) {
   const inventory = normalizeInventory(doc); // doc object → derives the single owned starter
+  const equippedLoadout = normalizeEquippedLoadout(doc && doc.equippedLoadout, inventory, doc && doc.loadout);
   const loadout = normalizeLoadout(doc && doc.loadout, inventory, doc && doc.equippedSkin);
+  // Keep legacy loadout in sync with equippedLoadout
+  loadout.primaryGun = equippedLoadout.hunter.primary;
+  loadout.secondaryGun = equippedLoadout.hunter.secondary;
+  loadout.primaryKnife = equippedLoadout.prop.primary;
+  loadout.secondaryKnife = equippedLoadout.prop.secondary;
+
   let gender = (doc && typeof doc.gender === 'string') ? doc.gender.toLowerCase() : null;
   let genderLocked = !!(doc && doc.genderLocked);
   if (gender !== 'male' && gender !== 'female') gender = null;
@@ -722,12 +1057,20 @@ function parseWalletDoc(doc) {
       else if (doc.inventory.includes(MALE_STARTER_ID) && !doc.inventory.includes(FEMALE_STARTER_ID)) gender = 'male';
     }
   }
+  const ownedSkins = inventory.filter(id => STORE_ITEMS[id] && STORE_ITEMS[id].type === 'skin');
+  const ownedWeapons = inventory.filter(id => STORE_ITEMS[id] && STORE_ITEMS[id].type !== 'skin');
+
   return {
     coins: (doc && typeof doc.coins === 'number') ? doc.coins : 0,
     inventory,
+    ownedSkins,
+    ownedWeapons,
+    ownedItems: inventory,
     loadout,
+    equippedLoadout,
     // Top-level mirror kept in the document for older clients / tools:
     equippedSkin: loadout.equippedSkin,
+    equippedItems: loadout,
     isRegistered: !!(doc && doc.isRegistered),
     username: (doc && doc.username) || null,
     gender,
@@ -742,12 +1085,13 @@ function buildDefaultPlayerDoc(playerId, chosenStarterInput, isExplicit = false)
   const inventorySet = new Set([...DEFAULT_INVENTORY, chosenId]);
   // Ensure chosen starter is definitely included
   inventorySet.add(chosenId);
+  const equippedLoadout = cloneEquippedLoadout(DEFAULT_EQUIPPED_LOADOUT);
   const loadout = {
     equippedSkin: chosenId,
-    primaryGun: DEFAULT_LOADOUT.primaryGun,
-    secondaryGun: DEFAULT_LOADOUT.secondaryGun,
-    primaryKnife: DEFAULT_LOADOUT.primaryKnife,
-    secondaryKnife: DEFAULT_LOADOUT.secondaryKnife
+    primaryGun: equippedLoadout.hunter.primary,
+    secondaryGun: equippedLoadout.hunter.secondary,
+    primaryKnife: equippedLoadout.prop.primary,
+    secondaryKnife: equippedLoadout.prop.secondary
   };
   const resolvedGender = chosenId === FEMALE_STARTER_ID ? 'female' : 'male';
   const hasGenderChoice = isExplicit || !!chosenStarterInput;
@@ -756,6 +1100,7 @@ function buildDefaultPlayerDoc(playerId, chosenStarterInput, isExplicit = false)
     coins: 0,
     inventory: Array.from(inventorySet),
     loadout,
+    equippedLoadout,
     equippedSkin: chosenId,
     gender: hasGenderChoice ? resolvedGender : null,
     genderLocked: hasGenderChoice,
@@ -784,7 +1129,10 @@ function persistNormalizedWallet(playerId, parsed) {
   const updateFields = {
     coins: parsed.coins,
     inventory: parsed.inventory,
+    ownedSkins: parsed.ownedSkins || (Array.isArray(parsed.inventory) ? parsed.inventory.filter(id => STORE_ITEMS[id] && STORE_ITEMS[id].type === 'skin') : []),
+    ownedWeapons: parsed.ownedWeapons || (Array.isArray(parsed.inventory) ? parsed.inventory.filter(id => STORE_ITEMS[id] && STORE_ITEMS[id].type !== 'skin') : []),
     loadout: parsed.loadout,
+    equippedLoadout: parsed.equippedLoadout || cloneEquippedLoadout(DEFAULT_EQUIPPED_LOADOUT),
     equippedSkin: parsed.equippedSkin
   };
   if (parsed.gender) updateFields.gender = parsed.gender;
@@ -813,7 +1161,12 @@ function accountDisplayName(docOrPlayer, playerId) {
 function emitWallet(socket, player) {
   if (!socket || !player) return;
   const inventory = normalizeInventory(player); // player object → keeps a single starter
+  const equippedLoadout = normalizeEquippedLoadout(player.equippedLoadout, inventory, player.loadout);
   const loadout = normalizeLoadout(player.loadout, inventory, player.equippedSkin);
+  loadout.primaryGun = equippedLoadout.hunter.primary;
+  loadout.secondaryGun = equippedLoadout.hunter.secondary;
+  loadout.primaryKnife = equippedLoadout.prop.primary;
+  loadout.secondaryKnife = equippedLoadout.prop.secondary;
   const coins = player.coins || 0;
   const ownedSkins = inventory.filter(id => STORE_ITEMS[id] && STORE_ITEMS[id].type === 'skin');
   const ownedWeapons = inventory.filter(id => STORE_ITEMS[id] && STORE_ITEMS[id].type !== 'skin');
@@ -824,6 +1177,7 @@ function emitWallet(socket, player) {
     ownedWeapons,
     ownedItems: inventory,
     loadout,
+    equippedLoadout,
     // Mirror of loadout.equippedSkin for legacy client logic:
     equippedSkin: loadout.equippedSkin,
     equippedItems: loadout,
@@ -1058,6 +1412,7 @@ function startRoom(roomName) {
     player.npcStrikes = 0;
     player.disguiseBrokenAt = 0;
     resetPlayerHealState(player);
+    assignPlayerRoleWeapons(player, 'primary');
 
     const spawn = randomSpawnPoint(zone, occupiedSpawns);
     occupiedSpawns.push(spawn);
@@ -1253,7 +1608,20 @@ function publicPlayerPayload(player, id) {
   packet.disguise = player.disguise || null;
   packet.currentDisguiseName = (player.disguise && player.disguise.propName) ? player.disguise.propName : (player.currentDisguiseName || null);
   packet.disguiseLoadToken = player.disguiseLoadToken || 0;
-  packet.equippedWeapon = (packet.loadout && (packet.loadout.primaryGun || packet.loadout.equippedWeapon)) || 'standardGun';
+
+  const currentRole = (player.role === 'prop') ? 'prop' : 'hunter';
+  const currentRoleLoadout = (player.equippedLoadout && player.equippedLoadout[currentRole]) || DEFAULT_EQUIPPED_LOADOUT[currentRole];
+  const activeSlot = (player.activeWeaponSlot === 'secondary') ? 'secondary' : 'primary';
+  const activeId = player.activeWeaponId || (currentRoleLoadout && currentRoleLoadout[activeSlot]) || DEFAULT_EQUIPPED_LOADOUT[currentRole][activeSlot];
+
+  packet.equippedLoadout = player.equippedLoadout || cloneEquippedLoadout(DEFAULT_EQUIPPED_LOADOUT);
+  packet.activeWeaponSlot = activeSlot;
+  packet.activeWeaponId = activeId;
+  packet.roleWeapons = player.roleWeapons || {
+    primary: (currentRoleLoadout && currentRoleLoadout.primary) || DEFAULT_EQUIPPED_LOADOUT[currentRole].primary,
+    secondary: (currentRoleLoadout && currentRoleLoadout.secondary) || DEFAULT_EQUIPPED_LOADOUT[currentRole].secondary
+  };
+  packet.equippedWeapon = activeId || (packet.loadout && (packet.loadout.primaryGun || packet.loadout.equippedWeapon)) || 'standardRifle';
   packet.alive = player.alive !== false;
   packet.isMoving = !!player.isMoving;
 
@@ -1513,6 +1881,7 @@ function defaultWallet() {
     coins: 0,
     inventory,
     loadout: Object.assign({}, DEFAULT_LOADOUT),
+    equippedLoadout: cloneEquippedLoadout(DEFAULT_EQUIPPED_LOADOUT),
     equippedSkin: DEFAULT_LOADOUT.equippedSkin,
     gender: null,
     genderLocked: false
@@ -1537,16 +1906,26 @@ function applyWalletToPlayer(player, socketId) {
     w.equippedSkin = currentSkin;
   }
   player.inventory = normalizeInventory(w); // wallet object → keeps a single starter
-  // Phase 3: the full five-slot loadout travels with the player object, so
-  // every spawn (join, match start, respawn) automatically materialises the
-  // player's equipped skin + weapon models.
+  // 4-slot loadout travels with the player object
+  player.equippedLoadout = normalizeEquippedLoadout(w.equippedLoadout, player.inventory, w.loadout);
   player.loadout = normalizeLoadout(w.loadout, player.inventory, player.equippedSkin);
+  player.loadout.primaryGun = player.equippedLoadout.hunter.primary;
+  player.loadout.secondaryGun = player.equippedLoadout.hunter.secondary;
+  player.loadout.primaryKnife = player.equippedLoadout.prop.primary;
+  player.loadout.secondaryKnife = player.equippedLoadout.prop.secondary;
   player.equippedSkin = player.loadout.equippedSkin; // legacy mirror for old client code
   player.isRegistered = w.isRegistered || false;
   player.username = w.username || null;
   player.displayName = player.isRegistered ? player.username : guestDisplayName(player.playerId);
   player.gender = w.gender || null;
   player.genderLocked = !!w.genderLocked;
+
+  if (player.role === 'hunter' || player.role === 'prop') {
+    assignPlayerRoleWeapons(player, player.activeWeaponSlot || 'primary');
+  } else {
+    player.activeWeaponSlot = player.activeWeaponSlot || 'primary';
+    player.activeWeaponId = player.equippedLoadout.hunter.primary;
+  }
 }
 
 function syncWalletFromPlayer(player, socketId) {
@@ -1555,11 +1934,17 @@ function syncWalletFromPlayer(player, socketId) {
   if (currentSkin && STORE_ITEMS[currentSkin] && !inventory.includes(currentSkin)) {
     inventory.push(currentSkin);
   }
+  const equippedLoadout = normalizeEquippedLoadout(player.equippedLoadout, inventory, player.loadout);
   const loadout = normalizeLoadout(player.loadout, inventory, currentSkin);
+  loadout.primaryGun = equippedLoadout.hunter.primary;
+  loadout.secondaryGun = equippedLoadout.hunter.secondary;
+  loadout.primaryKnife = equippedLoadout.prop.primary;
+  loadout.secondaryKnife = equippedLoadout.prop.secondary;
   wallets[socketId] = {
     coins: player.coins || 0,
     inventory,
     loadout,
+    equippedLoadout,
     equippedSkin: loadout.equippedSkin,
     isRegistered: player.isRegistered || false,
     username: player.username || null,
@@ -1573,7 +1958,12 @@ function syncWalletFromPlayer(player, socketId) {
 // shape the client expects for buyResult / equipResult payloads.
 function walletPayloadFields(target) {
   const inventory = normalizeInventory(target); // target object → keeps a single starter
+  const equippedLoadout = normalizeEquippedLoadout(target && target.equippedLoadout, inventory, target && target.loadout);
   const loadout = normalizeLoadout(target && target.loadout, inventory, target && target.equippedSkin);
+  loadout.primaryGun = equippedLoadout.hunter.primary;
+  loadout.secondaryGun = equippedLoadout.hunter.secondary;
+  loadout.primaryKnife = equippedLoadout.prop.primary;
+  loadout.secondaryKnife = equippedLoadout.prop.secondary;
   const coins = (target && target.coins) || 0;
   const ownedSkins = inventory.filter(id => STORE_ITEMS[id] && STORE_ITEMS[id].type === 'skin');
   const ownedWeapons = inventory.filter(id => STORE_ITEMS[id] && STORE_ITEMS[id].type !== 'skin');
@@ -1584,6 +1974,7 @@ function walletPayloadFields(target) {
     ownedWeapons,
     ownedItems: inventory,
     loadout,
+    equippedLoadout,
     equippedSkin: loadout.equippedSkin,
     equippedItems: loadout,
     gender: (target && target.gender) || null,
@@ -1596,6 +1987,7 @@ function applyParsedWallet(target, parsed) {
   target.coins = parsed.coins;
   target.inventory = parsed.inventory.slice();
   target.loadout = Object.assign({}, parsed.loadout);
+  target.equippedLoadout = cloneEquippedLoadout(parsed.equippedLoadout);
   target.equippedSkin = parsed.loadout.equippedSkin;
   if (parsed.gender) target.gender = parsed.gender;
   if (typeof parsed.genderLocked === 'boolean') target.genderLocked = parsed.genderLocked;
@@ -1856,6 +2248,10 @@ function getLateJoinerRole(roomName) {
 
 function authenticateSocketWithAccount(socket, account, sessionToken) {
   const walletData = parseWalletDoc(account);
+  // Backward compatibility: automatically initialize and save equippedLoadout if missing
+  if (dbPlayers && (!account.equippedLoadout || !account.equippedLoadout.hunter || !account.equippedLoadout.prop)) {
+    dbPlayers.updateOne({ _id: account._id }, { $set: { equippedLoadout: walletData.equippedLoadout } }).catch(() => {});
+  }
   wallets[socket.id] = walletData;
   wallets[socket.id].playerId = account._id;
   wallets[socket.id].username = account.username;
@@ -1892,11 +2288,14 @@ function authenticateSocketWithAccount(socket, account, sessionToken) {
     sessionToken: account.sessionToken || sessionToken,
     isRegistered: true,
     displayName: account.username,
-    gender: account.gender || null,
-    genderLocked: !!account.genderLocked,
+    gender: account.gender || walletData.gender || null,
+    genderLocked: typeof account.genderLocked === 'boolean' ? account.genderLocked : walletData.genderLocked,
     coins: walletData.coins,
     inventory: walletData.inventory,
+    ownedSkins: walletData.ownedSkins,
+    ownedWeapons: walletData.ownedWeapons,
     loadout: walletData.loadout,
+    equippedLoadout: walletData.equippedLoadout,
     equippedSkin: walletData.equippedSkin
   });
 }
@@ -2068,6 +2467,7 @@ io.on('connection', async (socket) => {
               primaryKnife: DEFAULT_LOADOUT.primaryKnife,
               secondaryKnife: DEFAULT_LOADOUT.secondaryKnife
             },
+            equippedLoadout: cloneEquippedLoadout(DEFAULT_EQUIPPED_LOADOUT),
             equippedSkin: chosenStarterForRegister,
             gender: registerGender,
             genderLocked: registerLocked
@@ -2123,7 +2523,10 @@ io.on('connection', async (socket) => {
         genderLocked: registerLocked,
         coins: freshWallet.coins,
         inventory: freshWallet.inventory,
+        ownedSkins: freshWallet.ownedSkins,
+        ownedWeapons: freshWallet.ownedWeapons,
         loadout: freshWallet.loadout,
+        equippedLoadout: freshWallet.equippedLoadout,
         equippedSkin: freshWallet.equippedSkin
       });
       emitWallet(socket, wallets[socket.id]);
@@ -2159,6 +2562,10 @@ io.on('connection', async (socket) => {
       account.sessionToken = sessionToken;
 
       const walletData = parseWalletDoc(account);
+      // Backward compatibility: automatically initialize and save equippedLoadout if missing
+      if (dbPlayers && (!account.equippedLoadout || !account.equippedLoadout.hunter || !account.equippedLoadout.prop)) {
+        await dbPlayers.updateOne({ _id: account._id }, { $set: { equippedLoadout: walletData.equippedLoadout } }).catch(() => {});
+      }
       wallets[socket.id] = walletData;
       wallets[socket.id].playerId = account._id;
       wallets[socket.id].username = account.username;
@@ -2191,11 +2598,14 @@ io.on('connection', async (socket) => {
         sessionToken,
         isRegistered: true,
         displayName: account.username,
-        gender: account.gender || null,
-        genderLocked: !!account.genderLocked,
+        gender: account.gender || walletData.gender || null,
+        genderLocked: typeof account.genderLocked === 'boolean' ? account.genderLocked : walletData.genderLocked,
         coins: walletData.coins,
         inventory: walletData.inventory,
+        ownedSkins: walletData.ownedSkins,
+        ownedWeapons: walletData.ownedWeapons,
         loadout: walletData.loadout,
+        equippedLoadout: walletData.equippedLoadout,
         equippedSkin: walletData.equippedSkin
       });
     } catch (e) {
@@ -2265,8 +2675,10 @@ io.on('connection', async (socket) => {
       players[socket.id].isRegistered = false;
       players[socket.id].displayName = guestDisplayName(guestId);
       players[socket.id].equippedSkin = MALE_STARTER_ID;
+      players[socket.id].equippedLoadout = cloneEquippedLoadout(DEFAULT_EQUIPPED_LOADOUT);
       players[socket.id].loadout = Object.assign({}, DEFAULT_LOADOUT);
       players[socket.id].inventory = DEFAULT_INVENTORY.slice();
+      assignPlayerRoleWeapons(players[socket.id], 'primary');
       emitWallet(socket, players[socket.id]);
       if (players[socket.id].roomName) {
         io.to(players[socket.id].roomName).emit('stateUpdate', buildStateUpdatePayload(players[socket.id].roomName));
@@ -2299,9 +2711,11 @@ io.on('connection', async (socket) => {
         const existing = await dbPlayers.findOne({ _id: playerId });
         if (existing && (isSocketAuth || !existing.isRegistered)) {
           walletData = parseWalletDoc(existing);
-          // Ensure the chosen starter is in inventory
-          if (!walletData.inventory.includes(chosenStarterId)) {
-            walletData.inventory = normalizeInventory(walletData.inventory, chosenStarterId);
+          const existingGender = existing.gender || walletData.gender || (existing.loadout && existing.loadout.equippedSkin === FEMALE_STARTER_ID ? 'female' : (existing.equippedSkin === FEMALE_STARTER_ID ? 'female' : null));
+          const effectiveStarterId = existingGender === 'female' ? FEMALE_STARTER_ID : (existingGender === 'male' ? MALE_STARTER_ID : chosenStarterId);
+          // Ensure the starter is in inventory
+          if (!walletData.inventory.includes(effectiveStarterId)) {
+            walletData.inventory = normalizeInventory(walletData.inventory, effectiveStarterId);
           }
 
           let activeSkin = (walletData.loadout && walletData.loadout.equippedSkin) || walletData.equippedSkin;
@@ -2319,12 +2733,15 @@ io.on('connection', async (socket) => {
           }
 
           // Locked gender handling:
-          if (walletData.genderLocked && walletData.gender) {
-            const lockedStarter = walletData.gender === 'female' ? FEMALE_STARTER_ID : MALE_STARTER_ID;
+          const currentGender = existingGender || walletData.gender;
+          if (currentGender) {
+            const lockedStarter = currentGender === 'female' ? FEMALE_STARTER_ID : MALE_STARTER_ID;
             // If the active skin is a starter skin, it MUST be the locked starter skin
             if (STARTER_SKIN_IDS.includes(activeSkin)) {
               activeSkin = lockedStarter;
             }
+            walletData.gender = currentGender;
+            walletData.genderLocked = true;
           } else {
             // First time joining or not locked yet
             if (STARTER_SKIN_IDS.includes(activeSkin) && activeSkin !== chosenStarterId && !cleanIncoming) {
@@ -2338,18 +2755,19 @@ io.on('connection', async (socket) => {
 
           // If activeSkin is invalid or empty, default to chosen starter
           if (!activeSkin || !STORE_ITEMS[activeSkin] || activeSkin === 'default') {
-            activeSkin = chosenStarterId;
+            activeSkin = effectiveStarterId;
           }
 
           if (!isSocketAuth) {
             // Strictly enforce starter skin and default loadout on guests
             activeSkin = chosenStarterId;
+            walletData.equippedLoadout = cloneEquippedLoadout(DEFAULT_EQUIPPED_LOADOUT);
             walletData.loadout = {
               equippedSkin: activeSkin,
-              primaryGun: DEFAULT_LOADOUT.primaryGun,
-              secondaryGun: DEFAULT_LOADOUT.secondaryGun,
-              primaryKnife: DEFAULT_LOADOUT.primaryKnife,
-              secondaryKnife: DEFAULT_LOADOUT.secondaryKnife
+              primaryGun: DEFAULT_EQUIPPED_LOADOUT.hunter.primary,
+              secondaryGun: DEFAULT_EQUIPPED_LOADOUT.hunter.secondary,
+              primaryKnife: DEFAULT_EQUIPPED_LOADOUT.prop.primary,
+              secondaryKnife: DEFAULT_EQUIPPED_LOADOUT.prop.secondary
             };
             walletData.inventory = Array.from(new Set([...DEFAULT_INVENTORY, activeSkin]));
             walletData.equippedSkin = activeSkin;
@@ -2479,6 +2897,7 @@ io.on('connection', async (socket) => {
       coins: 0,
       inventory: DEFAULT_INVENTORY.slice(),
       loadout: Object.assign({}, DEFAULT_LOADOUT),
+      equippedLoadout: cloneEquippedLoadout(DEFAULT_EQUIPPED_LOADOUT),
       equippedSkin: DEFAULT_LOADOUT.equippedSkin
     };
 
@@ -2505,15 +2924,16 @@ io.on('connection', async (socket) => {
     }
 
     if (!isSocketAuth) {
-      // Strictly enforce default player skin & weapon skins for guests on the server side
+      // Strictly enforce default player skin & starter weapon loadout for guests on the server side
       players[socket.id].equippedSkin = chosenStarterId;
       players[socket.id].skinId = chosenStarterId;
+      players[socket.id].equippedLoadout = cloneEquippedLoadout(DEFAULT_EQUIPPED_LOADOUT);
       players[socket.id].loadout = {
         equippedSkin: chosenStarterId,
-        primaryGun: DEFAULT_LOADOUT.primaryGun,
-        secondaryGun: DEFAULT_LOADOUT.secondaryGun,
-        primaryKnife: DEFAULT_LOADOUT.primaryKnife,
-        secondaryKnife: DEFAULT_LOADOUT.secondaryKnife
+        primaryGun: DEFAULT_EQUIPPED_LOADOUT.hunter.primary,
+        secondaryGun: DEFAULT_EQUIPPED_LOADOUT.hunter.secondary,
+        primaryKnife: DEFAULT_EQUIPPED_LOADOUT.prop.primary,
+        secondaryKnife: DEFAULT_EQUIPPED_LOADOUT.prop.secondary
       };
       players[socket.id].inventory = Array.from(new Set([...DEFAULT_INVENTORY, chosenStarterId]));
       players[socket.id].isRegistered = false;
@@ -2521,12 +2941,21 @@ io.on('connection', async (socket) => {
       players[socket.id].displayName = guestDisplayName(playerId);
       if (wallets[socket.id]) {
         wallets[socket.id].equippedSkin = chosenStarterId;
+        wallets[socket.id].equippedLoadout = cloneEquippedLoadout(DEFAULT_EQUIPPED_LOADOUT);
         wallets[socket.id].loadout = Object.assign({}, players[socket.id].loadout);
         wallets[socket.id].inventory = players[socket.id].inventory.slice();
         wallets[socket.id].isRegistered = false;
         wallets[socket.id].username = null;
         wallets[socket.id].displayName = guestDisplayName(playerId);
       }
+    }
+
+    // Role-based active weapon assignment
+    if (playerRole === 'hunter' || playerRole === 'prop') {
+      assignPlayerRoleWeapons(players[socket.id], 'primary');
+    } else {
+      players[socket.id].activeWeaponSlot = 'primary';
+      players[socket.id].activeWeaponId = players[socket.id].equippedLoadout.hunter.primary;
     }
 
     socket.join(roomName);
@@ -2551,6 +2980,9 @@ io.on('connection', async (socket) => {
       // Phase 3: the spawning player's persistent loadout (skin + weapon
       // models) loaded straight from the database.
       loadout: players[socket.id].loadout,
+      equippedLoadout: players[socket.id].equippedLoadout,
+      activeWeaponSlot: players[socket.id].activeWeaponSlot,
+      activeWeaponId: players[socket.id].activeWeaponId,
       timeLeft: roomState.timeLeft,
       timeLimit: roomState.timeLimit,
       originalDuration: roomState.originalDuration,
@@ -2764,12 +3196,19 @@ io.on('connection', async (socket) => {
     const weaponType =
       aim.weaponType === 'primary' || aim.weaponType === 'secondary'
         ? aim.weaponType
-        : 'primary';
+        : (player.activeWeaponSlot || 'primary');
+
+    // Keep active weapon state in sync with fired weapon type
+    player.activeWeaponSlot = weaponType;
+    const roleLoadout = (player.equippedLoadout && player.equippedLoadout.hunter) || DEFAULT_EQUIPPED_LOADOUT.hunter;
+    player.activeWeaponId = roleLoadout[weaponType] || DEFAULT_EQUIPPED_LOADOUT.hunter[weaponType];
 
     // Phase 3: resolve the shooter's equipped weapon model for this slot so
     // every client renders the tracer with the correct skin/colour.
     const weaponSlot = weaponType === 'secondary' ? 'secondaryGun' : 'primaryGun';
-    const equippedGunId = (player.loadout && player.loadout[weaponSlot]) || DEFAULT_LOADOUT[weaponSlot];
+    const equippedGunId = player.activeWeaponId
+      || (player.loadout && player.loadout[weaponSlot])
+      || DEFAULT_EQUIPPED_LOADOUT.hunter[weaponType];
 
     const eyeY = typeof player.y === 'number' ? player.y : PLAYER_EYE_LEVEL;
     const muzzle = {
@@ -3015,6 +3454,9 @@ io.on('connection', async (socket) => {
     player.npcStrikes = 0;
     player.disguiseBrokenAt = 0;
     resetPlayerHealState(player);
+    if (player.role === 'hunter' || player.role === 'prop') {
+      assignPlayerRoleWeapons(player, player.activeWeaponSlot || 'primary');
+    }
 
     io.to(player.roomName).emit('stateUpdate', buildStateUpdatePayload(player.roomName));
     sendRadarAfterStateChange();
@@ -3316,18 +3758,11 @@ io.on('connection', async (socket) => {
     }
     if (!Array.isArray(target.inventory)) target.inventory = DEFAULT_INVENTORY.slice();
 
-    // Ownership gate: the item must already be in the inventory or be a free default item.
-    const isFree = FREE_WEAPON_IDS.includes(item.id) || (typeof item.cost === 'number' && item.cost <= 0) || (typeof item.price === 'number' && item.price <= 0);
-    const isOwned = isFree || normalizeInventory(target).includes(item.id) || (Array.isArray(target.inventory) && target.inventory.includes(item.id));
-    if (!isOwned) {
-      socket.emit('equipResult', Object.assign({ ok: false, message: 'Item not owned.' }, walletPayloadFields(target)));
-      return;
-    }
-
     const playerId = payloadPlayerId ||
       target.playerId ||
       (player && player.playerId) ||
       (wallets[socket.id] && wallets[socket.id].playerId) ||
+      socket.authPlayerId ||
       null;
 
     if (playerId) {
@@ -3336,10 +3771,47 @@ io.on('connection', async (socket) => {
       if (player) player.playerId = playerId;
     }
 
+    let dbDoc = null;
+    if (dbPlayers && playerId) {
+      try {
+        dbDoc = await dbPlayers.findOne({ _id: playerId });
+      } catch (e) {}
+    }
+
+    // Ownership gate: item must be owned across any MongoDB/target array, or be a free default item.
+    const isFree = item.type === 'skin'
+      ? (STARTER_SKIN_IDS.includes(item.id) || (typeof item.cost === 'number' && item.cost <= 0) || (typeof item.price === 'number' && item.price <= 0))
+      : isStarterOrFreeWeapon(item);
+    const isOwned = isFree ||
+      checkWeaponOwnership(target, item, dbDoc) ||
+      normalizeInventory(target).includes(item.id) ||
+      (Array.isArray(target.inventory) && target.inventory.includes(item.id));
+    if (!isOwned) {
+      socket.emit('equipResult', Object.assign({ ok: false, message: 'Item not owned.' }, walletPayloadFields(target)));
+      return;
+    }
+
+    if (Array.isArray(target.inventory) && !target.inventory.includes(item.id)) {
+      target.inventory.push(item.id);
+    }
+    if (item.type !== 'skin' && Array.isArray(target.ownedWeapons) && !target.ownedWeapons.includes(item.id)) {
+      target.ownedWeapons.push(item.id);
+    }
+
+    let updateRole = null;
+    let updateSlot = null;
+    if (slot === 'primaryGun') { updateRole = 'hunter'; updateSlot = 'primary'; }
+    else if (slot === 'secondaryGun') { updateRole = 'hunter'; updateSlot = 'secondary'; }
+    else if (slot === 'primaryKnife') { updateRole = 'prop'; updateSlot = 'primary'; }
+    else if (slot === 'secondaryKnife') { updateRole = 'prop'; updateSlot = 'secondary'; }
+
     if (dbPlayers && playerId) {
       try {
         await ensurePlayerDoc(playerId);
         const update = { [`loadout.${slot}`]: item.id };
+        if (updateRole && updateSlot) {
+          update[`equippedLoadout.${updateRole}.${updateSlot}`] = item.id;
+        }
         if (slot === 'equippedSkin') update.equippedSkin = item.id; // legacy mirror
         await dbPlayers.updateOne(
           { _id: playerId },
@@ -3356,10 +3828,29 @@ io.on('connection', async (socket) => {
       // In-memory fallback (database offline).
       target.loadout = normalizeLoadout(target.loadout, target.inventory);
       target.loadout[slot] = item.id;
+      if (updateRole && updateSlot) {
+        if (!target.equippedLoadout) target.equippedLoadout = cloneEquippedLoadout(DEFAULT_EQUIPPED_LOADOUT);
+        target.equippedLoadout[updateRole][updateSlot] = item.id;
+      }
       target.equippedSkin = target.loadout.equippedSkin;
     }
 
-    if (player) syncWalletFromPlayer(player, socket.id);
+    if (player) {
+      if (updateRole && updateSlot) {
+        if (!player.equippedLoadout) player.equippedLoadout = cloneEquippedLoadout(DEFAULT_EQUIPPED_LOADOUT);
+        player.equippedLoadout[updateRole][updateSlot] = item.id;
+        if (player.role === updateRole) {
+          player.roleWeapons = {
+            primary: player.equippedLoadout[updateRole].primary,
+            secondary: player.equippedLoadout[updateRole].secondary
+          };
+          if (player.activeWeaponSlot === updateSlot) {
+            player.activeWeaponId = item.id;
+          }
+        }
+      }
+      syncWalletFromPlayer(player, socket.id);
+    }
 
     socket.emit('equipResult', Object.assign({
       ok: true,
@@ -3383,6 +3874,232 @@ io.on('connection', async (socket) => {
       io.to(player.roomName).emit('stateUpdate', buildStateUpdatePayload(player.roomName));
     }
   });
+
+  socket.on('equipLoadoutWeapon', async (payload) => {
+    const player = players[socket.id];
+    const target = player || getWallet(socket.id);
+    if (!target) return;
+
+    if (!socket.authenticated || !socket.authPlayerId) {
+      socket.emit('equipLoadoutWeaponResult', Object.assign({
+        ok: false,
+        message: 'Authentication required to equip loadout weapons.'
+      }, walletPayloadFields(target)));
+      return;
+    }
+
+    payload = payload || {};
+    const role = typeof payload.role === 'string' ? payload.role.toLowerCase().trim() : '';
+    const slot = typeof payload.slot === 'string' ? payload.slot.toLowerCase().trim() : '';
+    const rawWeaponId = payload.weaponId || payload.itemId || payload.id || null;
+
+    if (role !== 'hunter' && role !== 'prop') {
+      socket.emit('equipLoadoutWeaponResult', Object.assign({
+        ok: false,
+        message: 'Invalid role. Must be hunter or prop.'
+      }, walletPayloadFields(target)));
+      return;
+    }
+
+    if (slot !== 'primary' && slot !== 'secondary') {
+      socket.emit('equipLoadoutWeaponResult', Object.assign({
+        ok: false,
+        message: 'Invalid slot. Must be primary or secondary.'
+      }, walletPayloadFields(target)));
+      return;
+    }
+
+    const clean = cleanItemId(rawWeaponId) || rawWeaponId;
+    const item = findStoreItem(rawWeaponId) || findStoreItem(clean) || itemForId(clean) || itemForId(rawWeaponId);
+    if (!item || item.type === 'skin') {
+      socket.emit('equipLoadoutWeaponResult', Object.assign({
+        ok: false,
+        message: 'Invalid weapon.'
+      }, walletPayloadFields(target)));
+      return;
+    }
+
+    // Role compatibility check
+    if (role === 'hunter' && (item.type === 'propWeapon' || item.slot === 'primaryKnife' || item.slot === 'secondaryKnife')) {
+      socket.emit('equipLoadoutWeaponResult', Object.assign({
+        ok: false,
+        message: 'Weapon is not suitable for Hunter role.'
+      }, walletPayloadFields(target)));
+      return;
+    }
+    if (role === 'prop' && (item.type === 'hunterWeapon' || item.slot === 'primaryGun' || item.slot === 'secondaryGun')) {
+      socket.emit('equipLoadoutWeaponResult', Object.assign({
+        ok: false,
+        message: 'Weapon is not suitable for Prop role.'
+      }, walletPayloadFields(target)));
+      return;
+    }
+
+    const playerId = socket.authPlayerId;
+    let dbDoc = null;
+    if (dbPlayers && playerId) {
+      try {
+        dbDoc = await dbPlayers.findOne({ _id: playerId });
+      } catch (e) {}
+    }
+
+    const isOwned = checkWeaponOwnership(target, item, dbDoc) ||
+      (Array.isArray(target.inventory) && target.inventory.some(c => matchesWeapon(c, item))) ||
+      normalizeInventory(target).some(c => matchesWeapon(c, item));
+    if (!isOwned) {
+      socket.emit('equipLoadoutWeaponResult', Object.assign({
+        ok: false,
+        message: 'Weapon not owned.'
+      }, walletPayloadFields(target)));
+      return;
+    }
+
+    if (Array.isArray(target.inventory) && !target.inventory.includes(item.id)) {
+      target.inventory.push(item.id);
+    }
+    if (Array.isArray(target.ownedWeapons) && !target.ownedWeapons.includes(item.id)) {
+      target.ownedWeapons.push(item.id);
+    }
+
+    const legacySlot = role === 'hunter'
+      ? (slot === 'secondary' ? 'secondaryGun' : 'primaryGun')
+      : (slot === 'secondary' ? 'secondaryKnife' : 'primaryKnife');
+
+    if (dbPlayers && playerId) {
+      try {
+        await ensurePlayerDoc(playerId);
+        const update = {
+          [`equippedLoadout.${role}.${slot}`]: item.id,
+          [`loadout.${legacySlot}`]: item.id
+        };
+        await dbPlayers.updateOne({ _id: playerId }, {
+          $set: update,
+          $addToSet: { inventory: item.id, ownedWeapons: item.id }
+        }, { upsert: true });
+        const fresh = parseWalletDoc(await dbPlayers.findOne({ _id: playerId }));
+        applyParsedWallet(target, fresh);
+      } catch (err) {
+        socket.emit('equipLoadoutWeaponResult', Object.assign({
+          ok: false,
+          message: 'Database error saving loadout.'
+        }, walletPayloadFields(target)));
+        return;
+      }
+    } else {
+      if (!target.equippedLoadout) target.equippedLoadout = cloneEquippedLoadout(DEFAULT_EQUIPPED_LOADOUT);
+      target.equippedLoadout[role][slot] = item.id;
+      if (!target.loadout) target.loadout = Object.assign({}, DEFAULT_LOADOUT);
+      target.loadout[legacySlot] = item.id;
+    }
+
+    if (player) {
+      if (!player.equippedLoadout) player.equippedLoadout = cloneEquippedLoadout(DEFAULT_EQUIPPED_LOADOUT);
+      player.equippedLoadout[role][slot] = item.id;
+      player.loadout[legacySlot] = item.id;
+      if (player.role === role) {
+        player.roleWeapons = {
+          primary: player.equippedLoadout[role].primary,
+          secondary: player.equippedLoadout[role].secondary
+        };
+        if (player.activeWeaponSlot === slot) {
+          player.activeWeaponId = item.id;
+        }
+      }
+      syncWalletFromPlayer(player, socket.id);
+    }
+
+    socket.emit('equipLoadoutWeaponResult', Object.assign({
+      ok: true,
+      role,
+      slot,
+      weaponId: item.id,
+      equippedLoadout: target.equippedLoadout,
+      loadout: target.loadout
+    }, walletPayloadFields(target)));
+
+    emitWallet(socket, target);
+
+    if (player && player.roomName) {
+      if (player.role === role && player.activeWeaponSlot === slot) {
+        io.to(player.roomName).emit('weaponSwitched', {
+          id: socket.id,
+          activeWeaponSlot: player.activeWeaponSlot,
+          activeWeaponId: player.activeWeaponId
+        });
+        io.to(player.roomName).emit('playerWeaponSwitched', {
+          id: socket.id,
+          activeWeaponSlot: player.activeWeaponSlot,
+          activeWeaponId: player.activeWeaponId
+        });
+      }
+      io.to(player.roomName).emit('stateUpdate', buildStateUpdatePayload(player.roomName));
+    }
+  });
+
+  function handleWeaponSwitch(socket, payload) {
+    const player = players[socket.id];
+    if (!player || !player.alive) return;
+
+    let targetSlot = null;
+    if (typeof payload === 'string') {
+      const s = payload.toLowerCase().trim();
+      if (s === 'primary' || s === '1') targetSlot = 'primary';
+      else if (s === 'secondary' || s === '2') targetSlot = 'secondary';
+    } else if (payload && typeof payload === 'object') {
+      const raw = payload.slot || payload.weaponSlot || payload.weaponType || payload.activeWeaponSlot;
+      if (typeof raw === 'string') {
+        const s = raw.toLowerCase().trim();
+        if (s === 'primary' || s === '1') targetSlot = 'primary';
+        else if (s === 'secondary' || s === '2') targetSlot = 'secondary';
+      } else if (payload.weaponId) {
+        const role = player.role === 'prop' ? 'prop' : 'hunter';
+        const roleLoadout = (player.equippedLoadout && player.equippedLoadout[role]) || DEFAULT_EQUIPPED_LOADOUT[role];
+        if (payload.weaponId === roleLoadout.primary) targetSlot = 'primary';
+        else if (payload.weaponId === roleLoadout.secondary) targetSlot = 'secondary';
+      }
+    }
+
+    if (targetSlot !== 'primary' && targetSlot !== 'secondary') {
+      return;
+    }
+
+    const role = player.role === 'prop' ? 'prop' : 'hunter';
+    const loadout = player.equippedLoadout || DEFAULT_EQUIPPED_LOADOUT;
+    const roleLoadout = (loadout && loadout[role]) || DEFAULT_EQUIPPED_LOADOUT[role];
+    const weaponId = roleLoadout[targetSlot] || DEFAULT_EQUIPPED_LOADOUT[role][targetSlot];
+
+    player.activeWeaponSlot = targetSlot;
+    player.activeWeaponId = weaponId;
+    if (!player.roleWeapons) {
+      player.roleWeapons = {
+        primary: roleLoadout.primary || DEFAULT_EQUIPPED_LOADOUT[role].primary,
+        secondary: roleLoadout.secondary || DEFAULT_EQUIPPED_LOADOUT[role].secondary
+      };
+    }
+
+    const broadcastPayload = {
+      id: socket.id,
+      activeWeaponSlot: player.activeWeaponSlot,
+      activeWeaponId: player.activeWeaponId
+    };
+
+    if (player.roomName) {
+      io.to(player.roomName).emit('weaponSwitched', broadcastPayload);
+      io.to(player.roomName).emit('playerWeaponSwitched', broadcastPayload);
+      io.to(player.roomName).emit('playerWeaponUpdated', {
+        id: socket.id,
+        playerId: player.playerId,
+        activeWeaponSlot: player.activeWeaponSlot,
+        activeWeaponId: player.activeWeaponId,
+        weaponId: player.activeWeaponId,
+        weaponSlot: player.activeWeaponSlot
+      });
+      io.to(player.roomName).emit('stateUpdate', buildStateUpdatePayload(player.roomName));
+    }
+  }
+
+  socket.on('switchWeapon', (payload) => handleWeaponSwitch(socket, payload));
+  socket.on('weaponSwitch', (payload) => handleWeaponSwitch(socket, payload));
 
 
   socket.on('setGender', async (payload) => {
@@ -4390,6 +5107,12 @@ if (typeof module !== 'undefined' && module.exports) {
     RESOLVED_MAP_DISGUISE_PROPS,
     getDisguisePropsForMap,
     scanPublicGlbDirectory,
-    initMapDisguiseProps
+    initMapDisguiseProps,
+    DEFAULT_EQUIPPED_LOADOUT,
+    normalizeEquippedLoadout,
+    assignPlayerRoleWeapons,
+    parseWalletDoc,
+    defaultWallet,
+    STORE_ITEMS
   };
 }
