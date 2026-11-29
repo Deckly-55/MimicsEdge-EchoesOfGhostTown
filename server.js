@@ -48,9 +48,16 @@ app.post('/api/auth/token', async (req, res) => {
     });
     if (!account) return res.status(401).json({ ok: false, message: 'Invalid or expired session token' });
     const walletData = parseWalletDoc(account);
-    // Backward compatibility: automatically initialize and save equippedLoadout if missing
-    if (dbPlayers && (!account.equippedLoadout || !account.equippedLoadout.hunter || !account.equippedLoadout.prop)) {
-      await dbPlayers.updateOne({ _id: account._id }, { $set: { equippedLoadout: walletData.equippedLoadout } }).catch(() => {});
+    const sanitizedProp = sanitizePropEquippedLoadout(account.equippedLoadout, account.loadout);
+    // Backward compatibility and loadout sanitization: save updated loadout to MongoDB
+    if (dbPlayers && (sanitizedProp || !account.equippedLoadout || !account.equippedLoadout.hunter || !account.equippedLoadout.prop)) {
+      await dbPlayers.updateOne({ _id: account._id }, {
+        $set: {
+          equippedLoadout: walletData.equippedLoadout,
+          'loadout.primaryKnife': walletData.loadout.primaryKnife,
+          'loadout.secondaryKnife': walletData.loadout.secondaryKnife
+        }
+      }).catch(() => {});
     }
     return res.json({
       ok: true,
@@ -94,11 +101,19 @@ app.post('/api/loadout/equip', async (req, res) => {
     const item = findStoreItem(weaponId) || findStoreItem(cleanId) || itemForId(cleanId) || itemForId(weaponId);
     if (!item || item.type === 'skin') return res.status(400).json({ ok: false, message: 'Invalid weapon' });
 
-    if (cleanRole === 'hunter' && (item.type === 'propWeapon' || item.slot === 'primaryKnife' || item.slot === 'secondaryKnife')) {
-      return res.status(400).json({ ok: false, message: 'Weapon is not suitable for Hunter role' });
-    }
-    if (cleanRole === 'prop' && (item.type === 'hunterWeapon' || item.slot === 'primaryGun' || item.slot === 'secondaryGun')) {
-      return res.status(400).json({ ok: false, message: 'Weapon is not suitable for Prop role' });
+    const isLegendary = isLegendaryWeapon(item) || isLegendaryWeapon(cleanId) || isLegendaryWeapon(weaponId);
+    if (isLegendary) {
+      if (cleanRole === 'prop') {
+        return res.status(400).json({ ok: false, message: 'Legendary weapons can only be equipped as Hunter weapons.' });
+      }
+      // Allowed normally when cleanRole === 'hunter' (primary or secondary)
+    } else {
+      if (cleanRole === 'hunter' && (item.type === 'propWeapon' || item.slot === 'primaryKnife' || item.slot === 'secondaryKnife')) {
+        return res.status(400).json({ ok: false, message: 'Weapon is not suitable for Hunter role' });
+      }
+      if (cleanRole === 'prop' && (item.type === 'hunterWeapon' || item.slot === 'primaryGun' || item.slot === 'secondaryGun')) {
+        return res.status(400).json({ ok: false, message: 'Weapon is not suitable for Prop role' });
+      }
     }
 
     const walletData = parseWalletDoc(account);
@@ -241,11 +256,11 @@ const STORE_ITEMS = {
   'l.hyperionMK2': { id: 'l.hyperionMK2', name: 'Hyperion MK-II', file: 'l.hyperionMK2.glb', thumb: '/store/weapons/l.hyperionmk2.png', cost: 2800, type: 'hunterWeapon', slot: 'primaryGun', profile: 'primary', tracer: 0xffd700, isLegendary: true },
   'l.ionStriker': { id: 'l.ionStriker', name: 'Ion Striker', file: 'l.ionStriker.glb', thumb: '/store/weapons/l.ionstriker.png', cost: 2600, type: 'hunterWeapon', slot: 'primaryGun', profile: 'primary', tracer: 0x66ccff, isLegendary: true },
   'l.nova7Blaster': { id: 'l.nova7Blaster', name: 'Nova-7 Blaster', file: 'l.nova7Blaster.glb', thumb: '/store/weapons/l.nova7blaster.png', cost: 2700, type: 'hunterWeapon', slot: 'primaryGun', profile: 'primary', tracer: 0xff6600, isLegendary: true },
-  'l.photonRipper': { id: 'l.photonRipper', name: 'Photon Ripper', file: 'l.photonRipper.glb', thumb: '/store/weapons/l.photonripper.png', cost: 2500, type: 'propWeapon', slot: 'primaryKnife', profile: 'melee', tracer: null, isLegendary: true },
+  'l.photonRipper': { id: 'l.photonRipper', name: 'Photon Ripper', file: 'l.photonRipper.glb', thumb: '/store/weapons/l.photonripper.png', cost: 2500, type: 'hunterWeapon', slot: 'primaryGun', profile: 'primary', tracer: 0xffd700, isLegendary: true },
   'l.railghostX1': { id: 'l.railghostX1', name: 'Railghost X1', file: 'l.railghostX1.glb', thumb: '/store/weapons/l.railghostx1.png', cost: 3000, type: 'hunterWeapon', slot: 'primaryGun', profile: 'primary', tracer: 0x00ffff, isLegendary: true },
   'l.spectreXCarbine': { id: 'l.spectreXCarbine', name: 'Spectre-X Carbine', file: 'l.spectreXCarbine.glb', thumb: '/store/weapons/l.spectrexcarbine.png', cost: 2500, type: 'hunterWeapon', slot: 'primaryGun', profile: 'primary', tracer: 0xffd700, isLegendary: true },
   'l.vanguardPulseAR': { id: 'l.vanguardPulseAR', name: 'Vanguard Pulse AR', file: 'l.vanguardPulseAR.glb', thumb: '/store/weapons/l.vanguardpulsear.png', cost: 2750, type: 'hunterWeapon', slot: 'primaryGun', profile: 'primary', tracer: 0xffd700, isLegendary: true },
-  'l.voidLance': { id: 'l.voidLance', name: 'Void Lance', file: 'l.voidLance.glb', thumb: '/store/weapons/l.voidlance.png', cost: 2600, type: 'propWeapon', slot: 'secondaryKnife', profile: 'thrown', tracer: 0xcc66ff, isLegendary: true },
+  'l.voidLance': { id: 'l.voidLance', name: 'Void Lance', file: 'l.voidLance.glb', thumb: '/store/weapons/l.voidlance.png', cost: 2600, type: 'hunterWeapon', slot: 'secondaryGun', profile: 'secondary', tracer: 0xcc66ff, isLegendary: true },
   'l.volt9Auto': { id: 'l.volt9Auto', name: 'Volt-9 Auto', file: 'l.volt9Auto.glb', thumb: '/store/weapons/l.volt9auto.png', cost: 2400, type: 'hunterWeapon', slot: 'secondaryGun', profile: 'secondary', tracer: 0xffd700, isLegendary: true },
 
   // — 42 Standard Weapons —
@@ -409,8 +424,8 @@ function getWeaponSpecs(id) {
   // Legendary weapons (high-tier pricing)
   if (id === 'l.arcSidearm') return { slot: 'secondaryGun', type: 'hunterWeapon', profile: 'secondary', tracer: 0xffd700, cost: 2200 };
   if (id === 'l.volt9Auto') return { slot: 'secondaryGun', type: 'hunterWeapon', profile: 'secondary', tracer: 0xffd700, cost: 2400 };
-  if (id === 'l.photonRipper') return { slot: 'primaryKnife', type: 'propWeapon', profile: 'melee', tracer: null, cost: 2500 };
-  if (id === 'l.voidLance') return { slot: 'secondaryKnife', type: 'propWeapon', profile: 'thrown', tracer: 0xcc66ff, cost: 2600 };
+  if (id === 'l.photonRipper') return { slot: 'primaryGun', type: 'hunterWeapon', profile: 'primary', tracer: 0xffd700, cost: 2500 };
+  if (id === 'l.voidLance') return { slot: 'secondaryGun', type: 'hunterWeapon', profile: 'secondary', tracer: 0xcc66ff, cost: 2600 };
   if (id === 'l.eclipseRifle') return { slot: 'primaryGun', type: 'hunterWeapon', profile: 'primary', tracer: 0xffd700, cost: 2500 };
   if (id === 'l.spectreXCarbine') return { slot: 'primaryGun', type: 'hunterWeapon', profile: 'primary', tracer: 0xffd700, cost: 2500 };
   if (id === 'l.ionStriker') return { slot: 'primaryGun', type: 'hunterWeapon', profile: 'primary', tracer: 0x66ccff, cost: 2600 };
@@ -419,7 +434,7 @@ function getWeaponSpecs(id) {
   if (id === 'l.hyperionMK2') return { slot: 'primaryGun', type: 'hunterWeapon', profile: 'primary', tracer: 0xffd700, cost: 2800 };
   if (id === 'l.railghostX1') return { slot: 'primaryGun', type: 'hunterWeapon', profile: 'primary', tracer: 0x00ffff, cost: 3000 };
   if (id === 'l.plasmaMortar') return { slot: 'primaryGun', type: 'hunterWeapon', profile: 'primary', tracer: 0x00ffcc, cost: 2800 };
-  if (id === 'l.novaFrag') return { slot: 'secondaryKnife', type: 'propWeapon', profile: 'thrown', tracer: 0xff9900, cost: 2500 };
+  if (id === 'l.novaFrag') return { slot: 'secondaryGun', type: 'hunterWeapon', profile: 'secondary', tracer: 0xff9900, cost: 2500 };
   if (isLegendary) return { slot: 'primaryGun', type: 'hunterWeapon', profile: 'primary', tracer: 0xffd700, cost: 2500 };
 
   // Standard knives & melee (Prop weapons: knives, daggers, cleavers, shivs, katana, machete, axe, baseball bat, crowbar, sickle, sledge hammer, wrench)
@@ -537,6 +552,30 @@ for (const item of Object.values(STORE_ITEMS)) {
 // The five persistent loadout slots stored on every player document.
 const LOADOUT_SLOTS = ['equippedSkin', 'primaryGun', 'secondaryGun', 'primaryKnife', 'secondaryKnife'];
 
+// Check whether an item is a Legendary Weapon
+function isLegendaryWeapon(itemOrId) {
+  if (!itemOrId) return false;
+  if (typeof itemOrId === 'string') {
+    let clean = itemOrId.trim().split('?')[0].split('#')[0];
+    const parts = clean.split(/[\/\\]/);
+    clean = parts[parts.length - 1].replace(/\.(glb|png|jpg|jpeg|webp)$/i, '').trim();
+    if (clean.toLowerCase().startsWith('l.') || itemOrId.toLowerCase().startsWith('l.') || clean.toLowerCase().includes('legendary')) return true;
+    const it = STORE_ITEMS[clean] || STORE_ITEMS[itemOrId];
+    if (it && (it.isLegendary || (typeof it.id === 'string' && it.id.toLowerCase().startsWith('l.')))) return true;
+    if (typeof findStoreItem === 'function') {
+      const found = findStoreItem(clean) || findStoreItem(itemOrId);
+      if (found && (found.isLegendary || (typeof found.id === 'string' && found.id.toLowerCase().startsWith('l.')))) return true;
+    }
+    return false;
+  }
+  if (typeof itemOrId === 'object') {
+    return !!(itemOrId.isLegendary ||
+      (typeof itemOrId.id === 'string' && itemOrId.id.toLowerCase().startsWith('l.')) ||
+      (typeof itemOrId.file === 'string' && itemOrId.file.toLowerCase().startsWith('l.')));
+  }
+  return false;
+}
+
 // 2 main categories (Hunter & Prop) and 4 slots for equipped loadout weapons
 const DEFAULT_EQUIPPED_LOADOUT = {
   hunter: {
@@ -549,15 +588,42 @@ const DEFAULT_EQUIPPED_LOADOUT = {
   }
 };
 
+function sanitizePropEquippedLoadout(equippedLoadout, legacyLoadout) {
+  let changed = false;
+  if (equippedLoadout && typeof equippedLoadout === 'object' && equippedLoadout.prop) {
+    if (isLegendaryWeapon(equippedLoadout.prop.primary)) {
+      equippedLoadout.prop.primary = DEFAULT_EQUIPPED_LOADOUT.prop.primary;
+      changed = true;
+    }
+    if (isLegendaryWeapon(equippedLoadout.prop.secondary)) {
+      equippedLoadout.prop.secondary = DEFAULT_EQUIPPED_LOADOUT.prop.secondary;
+      changed = true;
+    }
+  }
+  if (legacyLoadout && typeof legacyLoadout === 'object') {
+    if (isLegendaryWeapon(legacyLoadout.primaryKnife)) {
+      legacyLoadout.primaryKnife = DEFAULT_EQUIPPED_LOADOUT.prop.primary;
+      changed = true;
+    }
+    if (isLegendaryWeapon(legacyLoadout.secondaryKnife)) {
+      legacyLoadout.secondaryKnife = DEFAULT_EQUIPPED_LOADOUT.prop.secondary;
+      changed = true;
+    }
+  }
+  return changed;
+}
+
 function cloneEquippedLoadout(source) {
+  const propPrim = (source && source.prop && source.prop.primary) || DEFAULT_EQUIPPED_LOADOUT.prop.primary;
+  const propSec = (source && source.prop && source.prop.secondary) || DEFAULT_EQUIPPED_LOADOUT.prop.secondary;
   return {
     hunter: {
       primary: (source && source.hunter && source.hunter.primary) || DEFAULT_EQUIPPED_LOADOUT.hunter.primary,
       secondary: (source && source.hunter && source.hunter.secondary) || DEFAULT_EQUIPPED_LOADOUT.hunter.secondary
     },
     prop: {
-      primary: (source && source.prop && source.prop.primary) || DEFAULT_EQUIPPED_LOADOUT.prop.primary,
-      secondary: (source && source.prop && source.prop.secondary) || DEFAULT_EQUIPPED_LOADOUT.prop.secondary
+      primary: isLegendaryWeapon(propPrim) ? DEFAULT_EQUIPPED_LOADOUT.prop.primary : propPrim,
+      secondary: isLegendaryWeapon(propSec) ? DEFAULT_EQUIPPED_LOADOUT.prop.secondary : propSec
     }
   };
 }
@@ -939,6 +1005,10 @@ function normalizeEquippedLoadout(equippedLoadout, inventory, legacyLoadout) {
       owned.has(item.id) || owned.has(weaponId) || owned.has(clean) ||
       Array.from(owned).some(candidate => matchesWeapon(candidate, item));
     if (!isOwned) return false;
+    if (isLegendaryWeapon(item) || isLegendaryWeapon(weaponId) || isLegendaryWeapon(clean)) {
+      if (expectedRole === 'prop') return false;
+      if (expectedRole === 'hunter') return true;
+    }
     if (expectedRole === 'hunter' && (item.type === 'propWeapon' || item.slot === 'primaryKnife' || item.slot === 'secondaryKnife')) {
       return false;
     }
@@ -977,6 +1047,18 @@ function normalizeEquippedLoadout(equippedLoadout, inventory, legacyLoadout) {
 
 function assignPlayerRoleWeapons(player, initialSlot = 'primary') {
   if (!player) return;
+  if (player.equippedLoadout) {
+    const changed = sanitizePropEquippedLoadout(player.equippedLoadout, player.loadout);
+    if (changed && dbPlayers && player.playerId && player.isRegistered) {
+      dbPlayers.updateOne({ _id: player.playerId }, {
+        $set: {
+          'equippedLoadout.prop': player.equippedLoadout.prop,
+          'loadout.primaryKnife': player.equippedLoadout.prop.primary,
+          'loadout.secondaryKnife': player.equippedLoadout.prop.secondary
+        }
+      }).catch(() => {});
+    }
+  }
   const role = (player.role === 'prop') ? 'prop' : 'hunter';
   const loadout = player.equippedLoadout || DEFAULT_EQUIPPED_LOADOUT;
   const roleLoadout = (loadout && loadout[role]) || DEFAULT_EQUIPPED_LOADOUT[role];
@@ -2248,9 +2330,16 @@ function getLateJoinerRole(roomName) {
 
 function authenticateSocketWithAccount(socket, account, sessionToken) {
   const walletData = parseWalletDoc(account);
-  // Backward compatibility: automatically initialize and save equippedLoadout if missing
-  if (dbPlayers && (!account.equippedLoadout || !account.equippedLoadout.hunter || !account.equippedLoadout.prop)) {
-    dbPlayers.updateOne({ _id: account._id }, { $set: { equippedLoadout: walletData.equippedLoadout } }).catch(() => {});
+  const sanitizedProp = sanitizePropEquippedLoadout(account.equippedLoadout, account.loadout);
+  // Backward compatibility and loadout sanitization: save updated loadout to MongoDB
+  if (dbPlayers && (sanitizedProp || !account.equippedLoadout || !account.equippedLoadout.hunter || !account.equippedLoadout.prop)) {
+    dbPlayers.updateOne({ _id: account._id }, {
+      $set: {
+        equippedLoadout: walletData.equippedLoadout,
+        'loadout.primaryKnife': walletData.loadout.primaryKnife,
+        'loadout.secondaryKnife': walletData.loadout.secondaryKnife
+      }
+    }).catch(() => {});
   }
   wallets[socket.id] = walletData;
   wallets[socket.id].playerId = account._id;
@@ -2562,9 +2651,16 @@ io.on('connection', async (socket) => {
       account.sessionToken = sessionToken;
 
       const walletData = parseWalletDoc(account);
-      // Backward compatibility: automatically initialize and save equippedLoadout if missing
-      if (dbPlayers && (!account.equippedLoadout || !account.equippedLoadout.hunter || !account.equippedLoadout.prop)) {
-        await dbPlayers.updateOne({ _id: account._id }, { $set: { equippedLoadout: walletData.equippedLoadout } }).catch(() => {});
+      const sanitizedProp = sanitizePropEquippedLoadout(account.equippedLoadout, account.loadout);
+      // Backward compatibility and loadout sanitization: save updated loadout to MongoDB
+      if (dbPlayers && (sanitizedProp || !account.equippedLoadout || !account.equippedLoadout.hunter || !account.equippedLoadout.prop)) {
+        await dbPlayers.updateOne({ _id: account._id }, {
+          $set: {
+            equippedLoadout: walletData.equippedLoadout,
+            'loadout.primaryKnife': walletData.loadout.primaryKnife,
+            'loadout.secondaryKnife': walletData.loadout.secondaryKnife
+          }
+        }).catch(() => {});
       }
       wallets[socket.id] = walletData;
       wallets[socket.id].playerId = account._id;
@@ -2710,7 +2806,17 @@ io.on('connection', async (socket) => {
       try {
         const existing = await dbPlayers.findOne({ _id: playerId });
         if (existing && (isSocketAuth || !existing.isRegistered)) {
+          const hadBadProp = sanitizePropEquippedLoadout(existing.equippedLoadout, existing.loadout);
           walletData = parseWalletDoc(existing);
+          if (hadBadProp && dbPlayers) {
+            await dbPlayers.updateOne({ _id: existing._id }, {
+              $set: {
+                equippedLoadout: walletData.equippedLoadout,
+                'loadout.primaryKnife': walletData.loadout.primaryKnife,
+                'loadout.secondaryKnife': walletData.loadout.secondaryKnife
+              }
+            }).catch(() => {});
+          }
           const existingGender = existing.gender || walletData.gender || (existing.loadout && existing.loadout.equippedSkin === FEMALE_STARTER_ID ? 'female' : (existing.equippedSkin === FEMALE_STARTER_ID ? 'female' : null));
           const effectiveStarterId = existingGender === 'female' ? FEMALE_STARTER_ID : (existingGender === 'male' ? MALE_STARTER_ID : chosenStarterId);
           // Ensure the starter is in inventory
@@ -3805,6 +3911,15 @@ io.on('connection', async (socket) => {
     else if (slot === 'primaryKnife') { updateRole = 'prop'; updateSlot = 'primary'; }
     else if (slot === 'secondaryKnife') { updateRole = 'prop'; updateSlot = 'secondary'; }
 
+    const isLegendary = isLegendaryWeapon(item) || isLegendaryWeapon(clean) || isLegendaryWeapon(rawId);
+    if (isLegendary && (updateRole === 'prop' || slot === 'primaryKnife' || slot === 'secondaryKnife')) {
+      socket.emit('equipResult', Object.assign({
+        ok: false,
+        message: 'Legendary weapons can only be equipped as Hunter weapons.'
+      }, walletPayloadFields(target)));
+      return;
+    }
+
     if (dbPlayers && playerId) {
       try {
         await ensurePlayerDoc(playerId);
@@ -3920,19 +4035,31 @@ io.on('connection', async (socket) => {
     }
 
     // Role compatibility check
-    if (role === 'hunter' && (item.type === 'propWeapon' || item.slot === 'primaryKnife' || item.slot === 'secondaryKnife')) {
-      socket.emit('equipLoadoutWeaponResult', Object.assign({
-        ok: false,
-        message: 'Weapon is not suitable for Hunter role.'
-      }, walletPayloadFields(target)));
-      return;
-    }
-    if (role === 'prop' && (item.type === 'hunterWeapon' || item.slot === 'primaryGun' || item.slot === 'secondaryGun')) {
-      socket.emit('equipLoadoutWeaponResult', Object.assign({
-        ok: false,
-        message: 'Weapon is not suitable for Prop role.'
-      }, walletPayloadFields(target)));
-      return;
+    const isLegendary = isLegendaryWeapon(item) || isLegendaryWeapon(clean) || isLegendaryWeapon(rawWeaponId);
+    if (isLegendary) {
+      if (role === 'prop') {
+        socket.emit('equipLoadoutWeaponResult', Object.assign({
+          ok: false,
+          message: 'Legendary weapons can only be equipped as Hunter weapons.'
+        }, walletPayloadFields(target)));
+        return;
+      }
+      // Allowed normally when role === 'hunter' (primary or secondary)
+    } else {
+      if (role === 'hunter' && (item.type === 'propWeapon' || item.slot === 'primaryKnife' || item.slot === 'secondaryKnife')) {
+        socket.emit('equipLoadoutWeaponResult', Object.assign({
+          ok: false,
+          message: 'Weapon is not suitable for Hunter role.'
+        }, walletPayloadFields(target)));
+        return;
+      }
+      if (role === 'prop' && (item.type === 'hunterWeapon' || item.slot === 'primaryGun' || item.slot === 'secondaryGun')) {
+        socket.emit('equipLoadoutWeaponResult', Object.assign({
+          ok: false,
+          message: 'Weapon is not suitable for Prop role.'
+        }, walletPayloadFields(target)));
+        return;
+      }
     }
 
     const playerId = socket.authPlayerId;
@@ -5109,6 +5236,9 @@ if (typeof module !== 'undefined' && module.exports) {
     scanPublicGlbDirectory,
     initMapDisguiseProps,
     DEFAULT_EQUIPPED_LOADOUT,
+    cloneEquippedLoadout,
+    isLegendaryWeapon,
+    sanitizePropEquippedLoadout,
     normalizeEquippedLoadout,
     assignPlayerRoleWeapons,
     parseWalletDoc,

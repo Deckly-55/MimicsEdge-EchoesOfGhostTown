@@ -459,11 +459,11 @@ const WEAPON_REGISTRY = [
   { id: 'l.hyperionMK2', name: 'Hyperion MK-II', file: 'l.hyperionMK2.glb', cost: 2800, type: 'hunterWeapon', slot: 'primaryGun', tracer: 0xffd700, isLegendary: true, stats: 'Legendary heavy combat platform with hyper-accelerated fire.' },
   { id: 'l.ionStriker', name: 'Ion Striker', file: 'l.ionStriker.glb', cost: 2600, type: 'hunterWeapon', slot: 'primaryGun', tracer: 0x66ccff, isLegendary: true, stats: 'Legendary ionized beam weapon with lethal stopping power.' },
   { id: 'l.nova7Blaster', name: 'Nova-7 Blaster', file: 'l.nova7Blaster.glb', cost: 2700, type: 'hunterWeapon', slot: 'primaryGun', tracer: 0xff6600, isLegendary: true, stats: 'Legendary solar-energy blaster with devastating burst output.' },
-  { id: 'l.photonRipper', name: 'Photon Ripper', file: 'l.photonRipper.glb', cost: 2500, type: 'propWeapon', slot: 'primaryKnife', tracer: null, isLegendary: true, stats: 'Legendary high-frequency photon blade that cleaves cleanly.' },
+  { id: 'l.photonRipper', name: 'Photon Ripper', file: 'l.photonRipper.glb', cost: 2500, type: 'hunterWeapon', slot: 'primaryGun', tracer: 0xffd700, isLegendary: true, stats: 'Legendary high-frequency photon blade that cleaves cleanly.' },
   { id: 'l.railghostX1', name: 'Railghost X1', file: 'l.railghostX1.glb', cost: 3000, type: 'hunterWeapon', slot: 'primaryGun', tracer: 0x00ffff, isLegendary: true, stats: 'Legendary flagship railgun designed for ethereal target elimination.' },
   { id: 'l.spectreXCarbine', name: 'Spectre-X Carbine', file: 'l.spectreXCarbine.glb', cost: 2500, type: 'hunterWeapon', slot: 'primaryGun', tracer: 0xffd700, isLegendary: true, stats: 'Legendary lightweight carbine optimized for ghost hunters.' },
   { id: 'l.vanguardPulseAR', name: 'Vanguard Pulse AR', file: 'l.vanguardPulseAR.glb', cost: 2750, type: 'hunterWeapon', slot: 'primaryGun', tracer: 0xffd700, isLegendary: true, stats: 'Legendary pulse assault rifle with automated cadence control.' },
-  { id: 'l.voidLance', name: 'Void Lance', file: 'l.voidLance.glb', cost: 2600, type: 'propWeapon', slot: 'secondaryKnife', tracer: 0xcc66ff, isLegendary: true, stats: 'Legendary spectral projectile infused with dark void energy.' },
+  { id: 'l.voidLance', name: 'Void Lance', file: 'l.voidLance.glb', cost: 2600, type: 'hunterWeapon', slot: 'secondaryGun', tracer: 0xcc66ff, isLegendary: true, stats: 'Legendary spectral projectile infused with dark void energy.' },
   { id: 'l.volt9Auto', name: 'Volt-9 Auto', file: 'l.volt9Auto.glb', cost: 2400, type: 'hunterWeapon', slot: 'secondaryGun', tracer: 0xffd700, isLegendary: true, stats: 'Legendary full-auto machine pistol delivering rapid electrostatic rounds.' },
 
   // — Hunter Weapons (ranged firearms + bows/crossbows) —
@@ -669,14 +669,16 @@ const DEFAULT_EQUIPPED_LOADOUT = {
 };
 
 function cloneEquippedLoadout(source) {
+  const propPrim = (source && source.prop && source.prop.primary) || DEFAULT_EQUIPPED_LOADOUT.prop.primary;
+  const propSec = (source && source.prop && source.prop.secondary) || DEFAULT_EQUIPPED_LOADOUT.prop.secondary;
   return {
     hunter: {
       primary: (source && source.hunter && source.hunter.primary) || DEFAULT_EQUIPPED_LOADOUT.hunter.primary,
       secondary: (source && source.hunter && source.hunter.secondary) || DEFAULT_EQUIPPED_LOADOUT.hunter.secondary
     },
     prop: {
-      primary: (source && source.prop && source.prop.primary) || DEFAULT_EQUIPPED_LOADOUT.prop.primary,
-      secondary: (source && source.prop && source.prop.secondary) || DEFAULT_EQUIPPED_LOADOUT.prop.secondary
+      primary: isLegendaryWeapon(propPrim) ? DEFAULT_EQUIPPED_LOADOUT.prop.primary : propPrim,
+      secondary: isLegendaryWeapon(propSec) ? DEFAULT_EQUIPPED_LOADOUT.prop.secondary : propSec
     }
   };
 }
@@ -6063,6 +6065,15 @@ function equipLoadoutWeapon(role, slot, weaponId) {
   const targetWeaponId = (item && item.id) || clean;
   const itemName = item ? getItemDisplayName(item) : targetWeaponId;
 
+  const isLeg = isLegendaryWeapon(item) || isLegendaryWeapon(targetWeaponId) || isLegendaryWeapon(clean) || isLegendaryWeapon(weaponId);
+  if (isLeg && cleanRole === 'prop') {
+    if (storeStatus) {
+      storeStatus.textContent = 'Legendary weapons can only be equipped as Hunter weapons. Select a Hunter slot first.';
+      storeStatus.style.color = '#ff8a7a';
+    }
+    return;
+  }
+
   // Strict ownership check
   const isFree = (item && ((item.cost !== undefined ? item.cost : item.price) <= 0)) ||
     FREE_WEAPON_IDS.includes(targetWeaponId) ||
@@ -6173,6 +6184,19 @@ function requestEquipItem(itemId) {
   } else {
     let targetRole = activeTargetLoadout.role;
     let targetSlot = activeTargetLoadout.slot;
+    const isLeg = isLegendaryWeapon(item) || isLegendaryWeapon(item.id);
+    if (isLeg) {
+      if (targetRole === 'prop') {
+        setStoreStatus('Legendary weapons can only be equipped as Hunter weapons. Select a Hunter slot first.', '#ff8a7a');
+        if (preview3dStatus) {
+          preview3dStatus.textContent = 'Legendary weapons can only be equipped as Hunter weapons. Select a Hunter slot first.';
+          preview3dStatus.style.color = '#ff8a7a';
+        }
+        return false;
+      }
+      equipLoadoutWeapon('hunter', targetSlot, item.id);
+      return true;
+    }
     if (isPropWeapon(item) && targetRole !== 'prop') {
       targetRole = 'prop';
       activeTargetLoadout.role = 'prop';
@@ -6181,6 +6205,7 @@ function requestEquipItem(itemId) {
       activeTargetLoadout.role = 'hunter';
     }
     equipLoadoutWeapon(targetRole, targetSlot, item.id);
+    return true;
   }
 }
 
@@ -6252,6 +6277,11 @@ function createStoreCard(item, mode = 'shop') {
     legBadge.className = 'card-tier-badge badge-legendary';
     legBadge.textContent = 'LEGENDARY';
     card.appendChild(legBadge);
+
+    const hunterOnlyBadge = document.createElement('span');
+    hunterOnlyBadge.className = 'card-hunter-only-badge';
+    hunterOnlyBadge.textContent = 'HUNTER ONLY';
+    card.appendChild(hunterOnlyBadge);
   }
 
   card.appendChild(createStoreSwatch(item));
@@ -6297,6 +6327,20 @@ function createStoreCard(item, mode = 'shop') {
         } else {
           open3dPreviewModal(item);
         }
+        return;
+      }
+
+      const isLegItem = isLegendaryWeapon(item) || (typeof item.id === 'string' && item.id.startsWith('l.'));
+      if (isLegItem) {
+        if (activeTargetLoadout.role === 'prop') {
+          if (storeStatus) {
+            storeStatus.textContent = 'Legendary weapons can only be equipped as Hunter weapons. Select a Hunter slot first.';
+            storeStatus.style.color = '#ff8a7a';
+          }
+          return;
+        }
+        // Hunter role is selected: equip immediately into active Hunter slot!
+        equipLoadoutWeapon('hunter', activeTargetLoadout.slot, item.id);
         return;
       }
 
@@ -6745,7 +6789,7 @@ function open3dPreviewModal(item) {
 
   if (preview3dBadge) {
     if (isLeg) {
-      preview3dBadge.textContent = 'LEGENDARY';
+      preview3dBadge.textContent = 'LEGENDARY · HUNTER ONLY';
       preview3dBadge.className = 'preview-3d-badge badge-legendary';
     } else if (item.type === 'skin') {
       preview3dBadge.textContent = 'PLAYER SKIN';
@@ -7310,12 +7354,14 @@ if (preview3dActionBtn) {
 
     if (equipped) return;
     if (owned) {
-      requestEquipItem(item.id);
-      if (preview3dStatus) {
-        preview3dStatus.textContent = `${item.name} equipped!`;
-        preview3dStatus.style.color = '#8ee8ff';
+      const ok = requestEquipItem(item.id);
+      if (ok !== false) {
+        if (preview3dStatus) {
+          preview3dStatus.textContent = `${item.name} equipped!`;
+          preview3dStatus.style.color = '#8ee8ff';
+        }
+        updatePreviewActionButton();
       }
-      updatePreviewActionButton();
       return;
     }
 
